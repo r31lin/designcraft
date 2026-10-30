@@ -36,6 +36,10 @@ pub struct CrossRef {
     pub target: u64,
     /// Name of the format in [`Document::xref_formats`].
     pub format: String,
+    /// The text the reference last showed where it came from (InDesign's result text): shown
+    /// while its destination can't be found, e.g. one in a table cell.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub result: String,
 }
 
 /// A cross-reference format: building blocks between literal text.
@@ -198,7 +202,7 @@ impl Story {
         if n > 0 {
             let k = self.marks_before(XREF_MARK, pos);
             for i in 0..n {
-                self.xrefs.insert(k + i, Arc::new(CrossRef { target: 0, format: String::new() }));
+                self.xrefs.insert(k + i, Arc::new(CrossRef { target: 0, format: String::new(), result: String::new() }));
             }
         }
         let n = text.matches(crate::index::INDEX_MARK).count();
@@ -268,7 +272,7 @@ impl Story {
         let n = self.text.matches(XREF_MARK).count();
         self.xrefs.truncate(n);
         while self.xrefs.len() < n {
-            self.xrefs.push(Arc::new(CrossRef { target: 0, format: String::new() }));
+            self.xrefs.push(Arc::new(CrossRef { target: 0, format: String::new(), result: String::new() }));
         }
         let n = self.text.matches(crate::index::INDEX_MARK).count();
         self.index_refs.truncate(n);
@@ -407,7 +411,7 @@ mod tests {
         let mut s = Story::with_text(StoryId(3), "Heading\nBody text.", Default::default());
         let a = s.insert_anchor(0, "Heading");
         assert_eq!(a >> 24, 3);
-        s.insert_xref(13, CrossRef { target: a, format: "Page Number".into() });
+        s.insert_xref(13, CrossRef { target: a, format: "Page Number".into(), result: String::new() });
         s.check().unwrap();
         assert_eq!(s.anchor_pos(a), Some(0));
         s.insert(0, "New ");

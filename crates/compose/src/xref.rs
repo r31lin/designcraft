@@ -51,10 +51,12 @@ impl XrefIndex {
     }
 }
 
-/// The text a cross-reference shows ("??" when its destination is gone, like an unresolved
-/// reference in typesetting).
+/// The text a cross-reference shows: the text it last showed where it came from while its
+/// destination can't be found, else "??", like an unresolved reference in typesetting.
 pub fn xref_text(doc: &Document, x: &xref::CrossRef, index: Option<&XrefIndex>) -> String {
-    let Some(mut v) = doc.xref_values(x.target) else { return "??".into() };
+    let Some(mut v) = doc.xref_values(x.target) else {
+        return if x.result.is_empty() { "??".into() } else { x.result.clone() };
+    };
     v.page = index.and_then(|i| i.page(x.target)).unwrap_or("?").to_string();
     let def = doc.xref_format(&x.format).map_or("<fullPara />", |f| f.definition.as_str());
     xref::expand(def, &v)

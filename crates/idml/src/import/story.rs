@@ -25,9 +25,13 @@ impl<'r> Importer<'r> {
             xrefs: Vec::new(),
             index_refs: Vec::new(),
             objects: Vec::new(),
+            table_breaks: Vec::new(),
         };
         self.walk_story(e, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, .. } = b;
+        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, table_breaks, .. } = b;
+        for (t, before, after) in table_breaks {
+            self.xml.breaks.insert(t, (before, after));
+        }
         let mut chars: Vec<CharRun> = runs.into_iter().filter(|r| r.len > 0).collect();
         if chars.is_empty() {
             chars.push(CharRun { len: 0, format: last });
@@ -47,10 +51,10 @@ impl<'r> Importer<'r> {
             anchor_list.push(Arc::new(designcraft_doc::TextAnchor { id: aid, name }));
         }
         let mut xref_list = Vec::new();
-        for (k, (me, fmt)) in xrefs.into_iter().enumerate() {
+        for (k, (me, fmt, result)) in xrefs.into_iter().enumerate() {
             self.xref_srcs.insert(me, (id, k));
             let format = self.xref_format_names.get(&fmt).cloned().unwrap_or_else(|| "Full Paragraph & Page Number".into());
-            xref_list.push(Arc::new(designcraft_doc::CrossRef { target: 0, format }));
+            xref_list.push(Arc::new(designcraft_doc::CrossRef { target: 0, format, result }));
         }
         let pref = e.find("StoryPreference");
         let optical_margin = designcraft_doc::OpticalMargin {
@@ -115,8 +119,10 @@ impl<'r> Importer<'r> {
                         let style = c.get("AppliedParagraphStyle").map(|r| self.para_style_ref(r)).unwrap_or_else(|| pf.style.clone());
                         let para = self.para_attrs(c);
                         let mut chars = self.char_attrs(c);
-                        // A paragraph range inside a tracked change is part of that change.
+                        // A paragraph range inside a tracked change is part of that change, and one
+                        // inside an inline XML element is that element's text.
                         chars.change = chars.change.or(cf.over.change);
+                        chars.xml_element = chars.xml_element.or(cf.over.xml_element);
                         let npf = ParaFormat { style, para, chars: CharAttrs::default(), table: None };
                         if b.fresh
                             && let Some(last) = b.paras.last_mut()
@@ -138,9 +144,10 @@ impl<'r> Importer<'r> {
                         for t in &c.children {
                             match t {
                                 Node::Text(s) | Node::CData(s) => {
+                                    // U+FEFF stays: InDesign keeps it in the text (a translation
+                                    // workflow wraps protected text in it), and XML export writes it.
                                     let s: String = s
                                         .chars()
-                                        .filter(|c| *c != '\u{FEFF}')
                                         .map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c })
                                         .collect();
                                     b.push(&s, cf);
@@ -195,7 +202,7 @@ impl<'r> Importer<'r> {
                     }
                     "CrossReferenceSource" => {
                         // The generated text is regenerated from the format.
-                        b.xrefs.push((c.get("Self").unwrap_or("").to_string(), c.get("AppliedFormat").unwrap_or("").to_string()));
+                        b.xrefs.push((c.get("Self").unwrap_or("").to_string(), c.get("AppliedFormat").unwrap_or("").to_string(), source_text(c)));
                         // A source at paragraph level wraps a range; inside a range it holds the
                         // text directly and takes that range's format.
                         let f = c.find("CharacterStyleRange").map_or_else(|| cf.clone(), |r| self.range_format(r, pchars, cf));
@@ -289,7 +296,20 @@ impl<'r> Importer<'r> {
                         }
                         self.walk_story(c, b, pf, pchars, &ncf, brk);
                     }
-                    "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" => {}
+                    "XMLElement" => {
+                        let (id, inline) = self.xml_element_begin(c);
+                        if inline {
+                            let mut ncf = cf.clone();
+                            ncf.over.xml_element = Some(id);
+                            let mut npchars = pchars.clone();
+                            npchars.xml_element = Some(id);
+                            self.walk_story(c, b, pf, &npchars, &ncf, brk);
+                        } else {
+                            self.walk_story(c, b, pf, pchars, cf, brk);
+                        }
+                        self.xml_element_end();
+                    }
+                    "Properties" | "Note" | "StoryPreference" | "InCopyExportOption" | "XMLAttribute" => {}
                     _ => self.walk_story(c, b, pf, pchars, cf, brk),
                 },
                 Node::Pi(t, v) if t == "ACE" => {
@@ -399,17 +419,22 @@ struct StoryBuilder {
     after_table: Option<ParaFormat>,
     /// Footnote texts in reference order.
     notes: Vec<Story>,
-    /// Text destinations (Self, name) and cross-reference sources (Self, format Self) in order.
+    /// Text destinations (Self, name) in order.
     anchors: Vec<(String, String)>,
     index_refs: Vec<designcraft_doc::IndexRef>,
-    xrefs: Vec<(String, String)>,
+    /// Cross-reference sources: (Self, format Self, the text InDesign last showed).
+    xrefs: Vec<(String, String, String)>,
     objects: Vec<designcraft_doc::AnchoredObject>,
+    /// Tables (id) and whether a paragraph break was added before and after each one's anchor.
+    table_breaks: Vec<(u64, bool, bool)>,
 }
 
 impl StoryBuilder {
     /// A table gets an anchor paragraph of its own.
     fn push_table(&mut self, t: Table, pf: &ParaFormat, cf: &CharFormat) {
         let para_empty = self.text.rsplit('\n').next().is_none_or(str::is_empty);
+        // A table that follows text in its paragraph gets a break the file doesn't have.
+        self.table_breaks.push((t.id, !para_empty, false));
         if !para_empty {
             self.after_table = None;
             self.push("\n", cf);
@@ -429,6 +454,10 @@ impl StoryBuilder {
         if let Some(pf) = self.after_table.take()
             && !s.starts_with('\n')
         {
+            // Text right after a table, in its paragraph: the break is the import's own.
+            if let Some(last) = self.table_breaks.last_mut() {
+                last.2 = true;
+            }
             self.push("\n", f);
             self.paras.push(pf);
         }
@@ -441,6 +470,20 @@ impl StoryBuilder {
             _ => self.runs.push(CharRun { len: s.len(), format: f.clone() }),
         }
     }
+}
+
+/// The text a cross-reference source shows in the file: its contents and variables' results.
+fn source_text(e: &El) -> String {
+    let mut out = String::new();
+    for n in &e.children {
+        match n {
+            Node::El(c) if c.local() == "TextVariableInstance" => out.push_str(c.get("ResultText").unwrap_or("")),
+            Node::El(c) if c.local() == "Content" => out.push_str(&c.text_content()),
+            Node::El(c) => out.push_str(&source_text(c)),
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Deepest table-in-cell or note nesting the drop cap pass walks into.
