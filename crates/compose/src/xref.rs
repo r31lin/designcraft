@@ -51,12 +51,16 @@ impl XrefIndex {
     }
 }
 
-/// The text a cross-reference shows: the text it last showed where it came from while its
-/// destination can't be found, else "??", like an unresolved reference in typesetting.
+/// The text a cross-reference shows ("??" when its destination is gone, like an unresolved
+/// reference in typesetting, unless the text was edited).
 pub fn xref_text(doc: &Document, x: &xref::CrossRef, index: Option<&XrefIndex>) -> String {
-    let Some(mut v) = doc.xref_values(x.target) else {
-        return if x.result.is_empty() { "??".into() } else { x.result.clone() };
-    };
+    // Edited text stays as typed; its page numbers still follow the destination, or show the
+    // page last shown when the destination is gone (as in InDesign).
+    if let Some(t) = &x.text {
+        let live = index.filter(|_| doc.xref_values(x.target).is_some()).and_then(|i| i.page(x.target));
+        return xref::expand_edited(t, live.or(x.page.as_deref()).unwrap_or("?"));
+    }
+    let Some(mut v) = doc.xref_values(x.target) else { return "??".into() };
     v.page = index.and_then(|i| i.page(x.target)).unwrap_or("?").to_string();
     let def = doc.xref_format(&x.format).map_or("<fullPara />", |f| f.definition.as_str());
     xref::expand(def, &v)
