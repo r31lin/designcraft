@@ -171,6 +171,7 @@ impl<'r> Importer<'r> {
             cell.style = if cell_style == designcraft_doc::NO_CELL_STYLE { String::new() } else { cell_style };
             if let Some(me) = ce.get("Self") {
                 self.xml.cells.insert(me.to_string(), (id, r * nc + c));
+                cell.source_id = me.to_string();
             }
             let default_para = cell.text.paras.first().cloned().unwrap_or_default();
             cell.text = self.story_with_para(StoryId(0), ce, default_para);
