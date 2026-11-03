@@ -176,5 +176,9 @@ attr_set! {
         /// XML structure: the inline element (an id in `XmlSettings::elements`) this text is the
         /// content of; 0 for none.
         xml_element: u64 = 0,
+        /// Attributes a third-party plugin set on the text's character range in IDML (EasyCatalog's
+        /// `ECTagData` field markers), as (name, value), written back unchanged on IDML export.
+        /// They belong to the characters they were read with: inserted text never takes them.
+        plugin_attrs: Vec<(String, String)> = Vec::new(),
     }
 }

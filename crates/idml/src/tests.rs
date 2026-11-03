@@ -544,6 +544,47 @@ fn story_optical_margin_round_trips() {
     assert!(styles.contains(r#"IgnoreEdgeAlignment="true""#), "{styles}");
 }
 
+/// EasyCatalog marks each field with a U+FEFF range on either side whose `ECTagData` names the
+/// field; the attribute stays on its marker through import, editing and export, and text typed
+/// next to a marker doesn't take it.
+#[test]
+fn plugin_character_attributes_round_trip() {
+    let csr = |attr: &str, text: &str| {
+        format!(
+            r#"<CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"{attr}><Content>{text}</Content></CharacterStyleRange>"#
+        )
+    };
+    let tag = |kind: u8| format!(r#" ECTagData="$ID/{kind} Preise 4711 Kbetr""#);
+    let body = [csr("", "Preis "), csr(&tag(2), "\u{feff}"), csr("", "54"), csr(&tag(3), "\u{feff}"), csr("", " €")].concat();
+    let story_xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <Story Self="s1"><ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Body">{body}</ParagraphStyleRange></Story>
+</idPkg:Story>"#
+    );
+    let story = |d: &Document| d.stories.values().find(|s| s.text.starts_with("Preis")).cloned().unwrap();
+    let marks = |s: &designcraft_doc::Story| {
+        s.runs().filter_map(|(r, f)| f.over.plugin_attrs.as_ref().map(|a| (s.text[r].to_string(), a[0].1.clone()))).collect::<Vec<_>>()
+    };
+    let want = vec![("\u{feff}".to_string(), "$ID/2 Preise 4711 Kbetr".to_string()), ("\u{feff}".to_string(), "$ID/3 Preise 4711 Kbetr".to_string())];
+    let mut d = import_idml_with(&fixture_with_story(&story_xml), &|_| None).unwrap();
+    assert_eq!(marks(&story(&d)), want);
+    // A new price between the markers, and text typed after the end marker.
+    let sid = story(&d).id;
+    let st = d.story_mut(sid).unwrap();
+    let at = st.text.find("54").unwrap();
+    st.replace(at..at + 2, "55");
+    let end = st.text.rfind('\u{feff}').unwrap() + '\u{feff}'.len_utf8();
+    st.insert(end, ",-");
+    assert_eq!(marks(&story(&d)), want);
+    let bytes = export_idml(&d);
+    let text = zip_text(&bytes, "Stories/");
+    assert_eq!(text.matches("ECTagData=").count(), 2, "{text}");
+    let back = story(&import_idml(&bytes).unwrap());
+    assert_eq!(back.text, "Preis \u{feff}55\u{feff},- €");
+    assert_eq!(marks(&back), want);
+}
+
 /// `[Basic Paragraph]` is InDesign's `$ID/NormalParagraphStyle`, both ways.
 #[test]
 fn basic_paragraph_is_normal_paragraph_style() {
@@ -4893,6 +4934,41 @@ fn split_document_round_trips() {
     assert!(split(&d, "Part") && split(&d, "Chapter") && !split(&d, "Body"));
     let back = import_idml(&export_idml(&d)).unwrap();
     assert!(split(&back, "Part") && split(&back, "Chapter") && !split(&back, "Body"));
+}
+
+/// Export Tagging (tag and class) of paragraph and character styles comes from the style's EPUB
+/// export tag map, not another export type's, and is written back.
+#[test]
+fn export_tags_round_trip() {
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <RootCharacterStyleGroup Self="rc">
+    <CharacterStyle Self="CharacterStyle/$ID/[No character style]" Name="$ID/[No character style]"/>
+    <CharacterStyle Self="CharacterStyle/Lead" Name="Lead">
+      <StyleExportTagMap Self="cs1" ExportType="PDF" ExportTag="Artifact" ExportClass="" ExportAttributes=""/>
+      <StyleExportTagMap Self="cs2" ExportType="EPUB" ExportTag="em" ExportClass="lead" ExportAttributes="" SplitDocument="false" EmitCss="true"/>
+    </CharacterStyle>
+  </RootCharacterStyleGroup>
+  <RootParagraphStyleGroup Self="rp">
+    <ParagraphStyle Self="ParagraphStyle/$ID/[No paragraph style]" Name="$ID/[No paragraph style]" PointSize="12"/>
+    <ParagraphStyle Self="ParagraphStyle/Chapter" Name="Chapter" SplitDocument="false">
+      <StyleExportTagMap Self="ps1" ExportType="PDF" ExportTag="H1" ExportClass="" ExportAttributes=""/>
+      <StyleExportTagMap Self="ps2" ExportType="EPUB" ExportTag="h1" ExportClass="title" ExportAttributes="" SplitDocument="false" EmitCss="true"/>
+    </ParagraphStyle>
+    <ParagraphStyle Self="ParagraphStyle/Body" Name="Body"/>
+  </RootParagraphStyleGroup>
+</idPkg:Styles>"#;
+    let d = import_idml_with(&fixture_with_styles(xml), &|_| None).unwrap();
+    let tag = |d: &designcraft_doc::Document, name: &str, character: bool| {
+        d.styles.export_tag(name, character).map(|t| (t.tag.clone(), t.class.clone(), t.split))
+    };
+    let check = |d: &designcraft_doc::Document| {
+        assert_eq!(tag(d, "Chapter", false), Some(("h1".into(), "title".into(), false)));
+        assert_eq!(tag(d, "Lead", true), Some(("em".into(), "lead".into(), false)));
+        assert_eq!(tag(d, "Body", false), None);
+    };
+    check(&d);
+    check(&import_idml(&export_idml(&d)).unwrap());
 }
 
 /// EPUB Export Options › Split Document: off, one style (built in or not) or the styles' export
