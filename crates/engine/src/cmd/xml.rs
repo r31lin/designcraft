@@ -721,7 +721,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(query "xml.structure", "Structure", [], None, "{} → {root, elements: [{tag, id, kind, text?, tables?}]} in reading order (`tables`: how many the frame's story has)", has_doc, |s, _| {
+        cmd!(query "xml.structure", "Structure", [], None, "{} → {root, elements: [{tag, id, kind, text?, tables?}], tree: [{element, tag, depth, kind, text, frame}]}: the tagged frames in reading order (`tables`: how many the frame's story has), and the XML structure read from InDesign (`tree`, in document order; `kind`: story, element or text, `frame`: the frame showing it)", has_doc, |s, _| {
             let d = &s.doc()?.doc;
             let elements: Vec<Value> = tagged(d)
                 .into_iter()
@@ -735,7 +735,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     json!({"tag": it.xml_tag, "id": it.id.0, "kind": kind, "text": text, "tables": tables})
                 })
                 .collect();
-            Ok(json!({"root": root_name(d), "elements": elements}))
+            Ok(json!({"root": root_name(d), "elements": elements, "tree": super::xml_structure::outline(d)}))
         }),
         cmd!(query "xml.cells", "Table Cells", [], None, "{id} → {story, cells: [{table, row, col, depth, id?, text, frame?}]}: the cells of the tables in a text frame's story, row by row (a merged cell once), each followed by the cells of tables in it (`depth` 1, …: `table`, `row` and `col` are then the story's cell holding them), with the frame each is laid out in", has_doc, |s, p| {
             const ID: &str = "xml.cells";
