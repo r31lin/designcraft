@@ -207,6 +207,9 @@ struct Importer<'r> {
     anchor_ids: HashMap<String, u64>,
     /// Cross-reference source Self → (story, index in its cross-references).
     xref_srcs: HashMap<String, (StoryId, usize)>,
+    /// Cross-references in table cells and footnotes (texts without a story id of their own):
+    /// the placeholder target each was given → its source Self, resolved once all are read.
+    inner_xrefs: HashMap<u64, String>,
     /// Cross-reference format Self → name.
     xref_format_names: HashMap<String, String>,
     xref_formats: Vec<designcraft_doc::XrefFormat>,
@@ -286,6 +289,7 @@ impl<'r> Importer<'r> {
             footnote_options: Default::default(),
             anchor_ids: HashMap::new(),
             xref_srcs: HashMap::new(),
+            inner_xrefs: HashMap::new(),
             xref_format_names: HashMap::new(),
             xref_formats: designcraft_doc::xref::default_formats(),
             index_topics: HashMap::new(),
@@ -430,6 +434,39 @@ impl<'r> Importer<'r> {
         Ok(())
     }
 
+    /// Cross-references in table cells and footnotes: each placeholder target becomes its
+    /// hyperlink's destination anchor (0: none). Run once all stories are read.
+    fn link_inner_xrefs(&mut self, top: &[El]) {
+        if self.inner_xrefs.is_empty() {
+            return;
+        }
+        let dests: HashMap<&str, String> = top
+            .iter()
+            .filter(|e| e.local() == "Hyperlink")
+            .filter_map(|h| Some((h.get("Source")?, h.prop("Destination")?.trim().to_string())))
+            .collect();
+        let targets: HashMap<u64, u64> = self
+            .inner_xrefs
+            .iter()
+            .map(|(p, src)| (*p, dests.get(src.as_str()).and_then(|d| self.anchor_ids.get(d)).copied().unwrap_or(0)))
+            .collect();
+        let resolve = |st: &mut Story| {
+            for x in &mut st.xrefs {
+                if let Some(t) = targets.get(&x.target) {
+                    Arc::make_mut(x).target = *t;
+                }
+            }
+        };
+        for st in self.stories.values_mut() {
+            st.edit_cell_stories(&|c: &Story| c.xrefs.iter().any(|x| targets.contains_key(&x.target)), &mut |c: &mut Story| resolve(c));
+            for n in &mut st.notes {
+                if n.text.xrefs.iter().any(|x| targets.contains_key(&x.target)) {
+                    resolve(&mut Arc::make_mut(n).text);
+                }
+            }
+        }
+    }
+
     fn run(&mut self, _root: &El, top: &[El]) -> Result<()> {
         self.read_preferences(top);
         self.read_composite_fonts(top);
@@ -521,6 +558,7 @@ impl<'r> Importer<'r> {
                 Arc::make_mut(x).target = target;
             }
         }
+        self.link_inner_xrefs(top);
         // Parent spreads: ids first (pages reference other parents).
         let masters: Vec<&El> = top.iter().filter(|e| e.local() == "MasterSpread").collect();
         let mut master_ids = Vec::new();

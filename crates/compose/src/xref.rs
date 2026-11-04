@@ -14,8 +14,30 @@ pub struct XrefIndex {
     pages: HashMap<u64, (usize, String)>,
 }
 
+/// Whether `st` holds cross-references, in its text or in its table cells.
 pub fn has_xrefs(st: &Story) -> bool {
-    !st.xrefs.is_empty()
+    !st.xrefs.is_empty() || st.tables.values().any(|t| t.cells.iter().any(|c| has_xrefs(&c.text)))
+}
+
+/// The anchors in `st`'s table cells (those of tables in cells included), each with the table and
+/// cell of `st` it is in: (anchor, table, row, column).
+fn cell_anchors(st: &Story) -> Vec<(u64, u64, usize, usize)> {
+    let mut out = Vec::new();
+    for t in st.tables.values() {
+        let cols = t.columns.len().max(1);
+        for (i, c) in t.cells.iter().enumerate() {
+            let ids = c.text.anchors.iter().map(|a| a.id).chain(c.text.cell_stories().into_iter().flat_map(|s| s.anchors.iter().map(|a| a.id)));
+            out.extend(ids.map(|a| (a, t.id, i / cols, i % cols)));
+        }
+    }
+    out
+}
+
+/// The absolute page `frame` is on.
+fn frame_page(doc: &Document, frame: designcraft_doc::ItemId) -> Option<usize> {
+    let designcraft_doc::SpreadRef::Doc(si) = doc.find(frame)?.spread else { return None };
+    let b = doc.item(frame)?.bounds();
+    Some(doc.first_page_of_spread(si) + doc.spreads.get(si)?.page_at_x(b.center().x).unwrap_or(0))
 }
 
 impl XrefIndex {
@@ -25,7 +47,8 @@ impl XrefIndex {
     pub fn build(doc: &Document, get: &dyn Fn(StoryId) -> Arc<ComposedStory>) -> XrefIndex {
         let mut pages = HashMap::new();
         for (sid, st) in &doc.stories {
-            if st.anchors.is_empty() {
+            let in_cells = cell_anchors(st);
+            if st.anchors.is_empty() && in_cells.is_empty() {
                 continue;
             }
             let indexed = has_xrefs(st) || crate::vars::has_running(doc, st);
@@ -34,6 +57,15 @@ impl XrefIndex {
                 let Some(pos) = st.anchor_pos(a.id) else { continue };
                 if let Some((page, ..)) = crate::vars::place(doc, &cs, pos) {
                     pages.insert(a.id, (page, doc.page_name(page)));
+                }
+            }
+            // An anchor in a table cell is on the page of the frame the cell is laid out in (the
+            // first, for a cell split across frames).
+            for (a, table, row, col) in in_cells {
+                let frame =
+                    cs.frames.iter().find(|ft| ft.tables.iter().any(|f| f.table == table && f.cells.iter().any(|c| c.row == row && c.col == col)));
+                if let Some(page) = frame.and_then(|ft| frame_page(doc, ft.frame)) {
+                    pages.entry(a).or_insert_with(|| (page, doc.page_name(page)));
                 }
             }
         }

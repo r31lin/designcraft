@@ -41,20 +41,30 @@ impl<'r> Importer<'r> {
         }
         let notes = notes.into_iter().enumerate().map(|(i, text)| Arc::new(designcraft_doc::Footnote { id: i as u64 + 1, text })).collect();
         let mut anchor_list = Vec::new();
+        // A table cell's or footnote's text has no story id of its own: its anchors take ids no
+        // other anchor has, and its cross-references are found again by a placeholder target.
+        let inner = id.0 == 0;
         for (k, (me, name)) in anchors.into_iter().enumerate() {
-            let aid = (id.0 << 24) | (k as u64 + 1);
+            let aid = if inner { self.alloc() } else { (id.0 << 24) | (k as u64 + 1) };
             self.anchor_ids.insert(me, aid);
             anchor_list.push(Arc::new(designcraft_doc::TextAnchor { id: aid, name }));
         }
         let mut xref_list = Vec::new();
         for (k, x) in xrefs.into_iter().enumerate() {
-            self.xref_srcs.insert(x.me, (id, k));
+            let target = if inner {
+                let p = self.alloc();
+                self.inner_xrefs.insert(p, x.me);
+                p
+            } else {
+                self.xref_srcs.insert(x.me, (id, k));
+                0
+            };
             let format = self.xref_format_names.get(&x.format).cloned().unwrap_or_else(|| "Full Paragraph & Page Number".into());
             // The text as saved: once the destinations are known, text the format generates
             // exactly is dropped to be generated again (`drop_generated_xref_text`), and text
             // typed over it is kept, as InDesign shows it until the cross-reference is updated.
             let saved = !x.text.is_empty();
-            xref_list.push(Arc::new(designcraft_doc::CrossRef { target: 0, format, text: saved.then_some(x.text), page: x.page.filter(|_| saved) }));
+            xref_list.push(Arc::new(designcraft_doc::CrossRef { target, format, text: saved.then_some(x.text), page: x.page.filter(|_| saved) }));
         }
         let pref = e.find("StoryPreference");
         let optical_margin = designcraft_doc::OpticalMargin {

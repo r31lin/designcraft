@@ -5044,3 +5044,56 @@ fn only_exactly_generated_cross_reference_text_is_regenerated() {
     let got: Vec<Option<&str>> = s.xrefs.iter().map(|x| x.text.as_deref()).collect();
     assert_eq!(got, [Some("Page <pageNum />, revised"), None, Some("Seite <pageNum />")]);
 }
+
+/// Destinations and cross-references in table cells (a contents table) are linked on import:
+/// each cell's destination keeps an id of its own, and the cross-references show the page the
+/// destination's cell is laid out on, in the text and in other cells.
+#[test]
+fn links_cross_references_and_destinations_in_table_cells() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "See \n", ParaFormat::default()).unwrap();
+    d.xref_formats.push(designcraft_doc::XrefFormat { name: "Page".into(), definition: "<pageNum />".into() });
+    let xref = |target| designcraft_doc::CrossRef { target, format: "Page".into(), ..Default::default() };
+    // Two tables, each with a destination in its first cell; the second cell of each refers to
+    // the other table's destination.
+    let mut tables = Vec::new();
+    for (k, name) in ["Alpha", "Beta"].into_iter().enumerate() {
+        let mut t = designcraft_doc::Table::new(d.alloc(), 1, 2, 0, 0, 300.0);
+        let c = &mut t.cell_mut(0, 0).unwrap().text;
+        c.insert(0, name);
+        // Distinct ids in the document written out (a cell's text has no story id to base one on).
+        c.id = designcraft_doc::StoryId(100 + k as u64);
+        let a = c.insert_anchor(0, name);
+        c.id = designcraft_doc::StoryId(0);
+        tables.push((t, a, k));
+    }
+    let (alpha, beta) = (tables[0].1, tables[1].1);
+    for (t, _, k) in &mut tables {
+        let other = if *k == 0 { beta } else { alpha };
+        t.cell_mut(0, 1).unwrap().text.insert_xref(0, xref(other));
+    }
+    let st = d.story_mut(sid).unwrap();
+    st.insert_xref(4, xref(beta));
+    for (t, _, _) in tables.into_iter().rev() {
+        let end = st.len();
+        st.insert_table(end, t);
+    }
+    d.check().unwrap();
+    let back = import_idml(&export_idml(&d)).unwrap();
+    back.check().unwrap();
+    let s = back.stories.values().next().unwrap();
+    let table = |name: &str| s.tables.values().find(|t| t.cell(0, 0).unwrap().text.text.ends_with(name)).unwrap();
+    let cells: Vec<&designcraft_doc::Story> =
+        ["Alpha", "Beta"].iter().flat_map(|n| [&table(n).cell(0, 0).unwrap().text, &table(n).cell(0, 1).unwrap().text]).collect();
+    let (dest_a, dest_b) = (cells[0].anchors[0].id, cells[2].anchors[0].id);
+    assert_ne!(dest_a, dest_b, "each cell's destination has an id of its own");
+    assert_eq!((cells[1].xrefs[0].target, cells[3].xrefs[0].target), (dest_b, dest_a));
+    assert_eq!(s.xrefs[0].target, dest_b);
+    assert_eq!(back.xref_values(dest_b).unwrap().para, "Beta");
+    // Laid out on the first page: every cross-reference shows its page.
+    let index = designcraft_compose::Cache::new().xref_index(&back);
+    for x in [&s.xrefs[0], &cells[1].xrefs[0], &cells[3].xrefs[0]] {
+        assert_eq!(designcraft_compose::xref::xref_text(&back, x, Some(&index)), "1");
+    }
+}
