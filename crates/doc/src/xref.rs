@@ -182,6 +182,35 @@ impl Story {
         self.text.match_indices(ANCHOR_MARK).nth(k).map(|(i, _)| i)
     }
 
+    /// The texts of this story's table cells, those of tables in cells included, outer cells
+    /// first.
+    pub fn cell_stories(&self) -> Vec<&Story> {
+        let mut out = Vec::new();
+        for t in self.tables.values() {
+            for c in &t.cells {
+                out.push(&c.text);
+                out.extend(c.text.cell_stories());
+            }
+        }
+        out
+    }
+
+    /// Calls `f` with each of this story's table cells' texts (those of tables in cells
+    /// included) that `want` picks, copying only the tables on the way to them.
+    pub fn edit_cell_stories(&mut self, want: &dyn Fn(&Story) -> bool, f: &mut dyn FnMut(&mut Story)) {
+        for t in self.tables.values_mut() {
+            if !t.cells.iter().any(|c| want(&c.text) || c.text.cell_stories().into_iter().any(want)) {
+                continue;
+            }
+            for c in &mut Arc::make_mut(t).cells {
+                if want(&c.text) {
+                    f(&mut c.text);
+                }
+                c.text.edit_cell_stories(want, f);
+            }
+        }
+    }
+
     /// The cross-reference whose mark is at byte `pos`.
     pub fn xref_at(&self, pos: usize) -> Option<&CrossRef> {
         if !self.text[pos.min(self.text.len())..].starts_with(XREF_MARK) {
@@ -366,6 +395,30 @@ impl Document {
                 x.page = None;
             }
         }
+        // The same in table cells: what each of their cross-references would generate.
+        let mut generated: std::collections::HashMap<(u64, String), Option<String>> = std::collections::HashMap::new();
+        for st in self.stories.values() {
+            for c in st.cell_stories() {
+                for x in &c.xrefs {
+                    generated.entry((x.target, x.format.clone())).or_insert_with(|| self.generated_xref_text(x.target, &x.format));
+                }
+            }
+        }
+        let is_generated =
+            |x: &CrossRef| x.text.is_some() && generated.get(&(x.target, x.format.clone())).is_some_and(|g| g.is_some() && *g == x.text);
+        let ids: Vec<StoryId> = self.stories.keys().copied().collect();
+        for sid in ids {
+            let Some(st) = self.story_mut(sid) else { continue };
+            st.edit_cell_stories(&|c: &Story| c.xrefs.iter().any(|x| is_generated(x)), &mut |c: &mut Story| {
+                for x in &mut c.xrefs {
+                    if is_generated(x) {
+                        let x = Arc::make_mut(x);
+                        x.text = None;
+                        x.page = None;
+                    }
+                }
+            });
+        }
     }
 
     /// (story, byte) of anchor `id`.
@@ -381,8 +434,21 @@ impl Document {
         self.stories.values().find_map(|s| s.anchor_pos(id).map(|p| (s.id, p)))
     }
 
+    /// The text holding anchor `id`: a story or a table cell's text (in a story's tables, those
+    /// in cells included), with the anchor's byte in it.
+    pub fn anchor_text(&self, id: u64) -> Option<(&Story, usize)> {
+        if let Some((sid, p)) = self.find_anchor(id) {
+            return self.story(sid).map(|s| (s, p));
+        }
+        if id == 0 {
+            return None;
+        }
+        self.stories.values().flat_map(|s| s.cell_stories()).find_map(|c| c.anchor_pos(id).map(|p| (c, p)))
+    }
+
     pub fn anchor(&self, id: u64) -> Option<&TextAnchor> {
-        self.stories.values().find_map(|s| s.anchors.iter().find(|a| a.id == id).map(|a| &**a))
+        let (st, _) = self.anchor_text(id)?;
+        st.anchors.iter().find(|a| a.id == id).map(|a| &**a)
     }
 
     /// The anchor at the start of paragraph containing `pos` in `sid`, creating one if needed
@@ -402,8 +468,7 @@ impl Document {
 
     /// Values for the paragraph holding anchor `id` (page left empty: it needs composition).
     pub fn xref_values(&self, id: u64) -> Option<XrefValues> {
-        let (sid, pos) = self.find_anchor(id)?;
-        let st = self.story(sid)?;
+        let (st, pos) = self.anchor_text(id)?;
         let pi = st.para_at(pos);
         let ranges = st.para_ranges();
         let r = ranges[pi].clone();
