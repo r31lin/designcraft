@@ -100,7 +100,8 @@ echo 'data.merge {"path": "people.csv", "records": "range", "range": "1-20"}' | 
 
 ## XML tags
 
-`xml.autoTag {kinds?, overwrite?, useNames?}` tags every untagged text and graphic frame on the document pages: a
+`xml.autoTag {kinds?, overwrite?, parents?, useNames?}` tags every untagged text and graphic frame on the document
+pages (with `parents: true` on the parent pages too): a
 frame whose Layers panel name is a valid XML name no other frame has gets that name, the others `text_1`,
 `image_1`, … in reading order. Text frames anchored in a story's text or table cells count too, right after the
 frame of their story. `file.importXml` then fills them:
@@ -108,6 +109,14 @@ frame of their story. `file.importXml` then fills them:
 ```sh
 echo 'xml.autoTag' | designcraft-cli script - --in template.designcraft --save template.designcraft
 ```
+
+For translation, `file.exportXml` keeps what the text holds besides words as placeholders: `<xref id="n"/>` for a
+cross-reference (`text` when text was typed over it), `<var name=".."/>` for a text variable, `<mark kind=".."/>` for
+page numbers and breaks, and `<mark kind="object|footnote|anchor|index|endnote|note" id="n"/>` for anchored objects,
+footnotes and markers. A translation may move them; `file.importXml` gives each back what it stood for. Frames on
+parent pages follow in `<Masters>` (a `<master name="..">` per parent spread), and the cross-reference formats and
+the variables (their literal parts) the text uses follow in `<XrefFormats>` and `<TextVariables>`, which import
+puts back into the definitions.
 
 `file.importXml {path | text, imageDir?}` puts each element's text into the next text frame with its tag. An element
 with an `href` (`file://` URL or path) places that image into the next graphic frame with its tag, filling it

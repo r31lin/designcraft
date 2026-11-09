@@ -76,17 +76,27 @@ fn anchored_in<'a>(d: &'a Document, it: &Item) -> Vec<&'a Item> {
     out
 }
 
-/// Document-page objects that pass `keep`, in reading order, nested ones included. A text frame
-/// anchored in a story (also in a table cell) comes right after the story's first frame.
+/// Objects that pass `keep` in reading order, nested ones included: the document pages, then
+/// the parent pages, spread by spread. A text frame anchored in a story (also in a table cell)
+/// comes right after the story's first frame.
 fn in_reading_order(d: &Document, keep: impl Fn(&Item) -> bool) -> Vec<ItemId> {
-    let mut keyed: Vec<((usize, i64, i64), &Item)> = Vec::new();
+    let mut keyed: Vec<((usize, usize, i64, i64), &Item)> = Vec::new();
     for (si, sp) in d.spreads.iter().enumerate() {
         let first = d.first_page_of_spread(si);
         for top in &sp.items {
             top.walk_placed(&mut |it: &Item, outer| {
                 let b = it.placed_bounds(outer);
                 let page = first + sp.page_at_x(b.center().x).unwrap_or(0);
-                keyed.push(((page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), it));
+                keyed.push(((0, page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), it));
+            });
+        }
+    }
+    for (pi, sp) in d.parents.iter().enumerate() {
+        for top in &sp.items {
+            top.walk_placed(&mut |it: &Item, outer| {
+                let b = it.placed_bounds(outer);
+                let page = sp.page_at_x(b.center().x).unwrap_or(0);
+                keyed.push(((1 + pi, page, (b.y0 * 10.0) as i64, (b.x0 * 10.0) as i64), it));
             });
         }
     }
@@ -101,11 +111,11 @@ fn in_reading_order(d: &Document, keep: impl Fn(&Item) -> bool) -> Vec<ItemId> {
     out
 }
 
-/// Objects on the document pages whose centre lies on a page, not on the pasteboard, and the
-/// text frames anchored in their stories.
-fn on_pages(d: &Document) -> std::collections::HashSet<ItemId> {
+/// Objects on the document pages (and the parent pages, with `parents`) whose centre lies on a
+/// page, not on the pasteboard, and the text frames anchored in their stories.
+fn on_pages(d: &Document, parents: bool) -> std::collections::HashSet<ItemId> {
     let mut out = std::collections::HashSet::new();
-    for sp in &d.spreads {
+    for sp in d.spreads.iter().chain(d.parents.iter().filter(|_| parents)) {
         for top in &sp.items {
             // Placed by their groups' transforms: a group moved onto a page brings its frames.
             top.walk_placed(&mut |it: &Item, outer| {
@@ -149,7 +159,7 @@ fn auto_tag(s: &mut Session, p: &Value) -> Result<Value> {
     let d = &s.doc()?.doc;
     let wanted = |it: &Item| frame_kind(it).is_some_and(|k| kinds.iter().any(|w| w == k)) && (overwrite || it.xml_tag.is_empty());
     // Frames on the pasteboard aren't the page's: they would take numbers before frames on it.
-    let on_page = on_pages(d);
+    let on_page = on_pages(d, bool_or(p, "parents", false));
     let ids: Vec<ItemId> = in_reading_order(d, wanted).into_iter().filter(|id| on_page.contains(id)).collect();
     let retagged: std::collections::HashSet<ItemId> = ids.iter().copied().collect();
     // Tags that stay, so neither `text_3` nor a frame's name is given twice.
@@ -235,6 +245,72 @@ fn plain(t: &str) -> String {
     t.chars().filter(|c| !('\u{E000}'..='\u{E1FF}').contains(c)).map(|c| if c == '\u{2028}' { '\n' } else { c }).collect()
 }
 
+/// Markers that stand for an entry of one of the story's lists (in text order), as placeholder
+/// kinds: export writes `<mark kind=".." id="n"/>` (`<xref id="n"/>` for a cross-reference), `n`
+/// being the marker's place among the story's markers of its kind, and import puts the entry back.
+const LISTED: [(char, &str); 7] = [
+    (designcraft_doc::notes::FOOTNOTE_REF, "footnote"),
+    (designcraft_doc::xref::ANCHOR_MARK, "anchor"),
+    (designcraft_doc::xref::XREF_MARK, "xref"),
+    (designcraft_doc::index::INDEX_MARK, "index"),
+    (designcraft_doc::OBJECT_MARK, "object"),
+    (designcraft_doc::endnotes::ENDNOTE_REF, "endnote"),
+    (designcraft_doc::endnotes::NOTE_MARK, "note"),
+];
+
+/// Special characters that hold nothing but themselves: `<mark kind=".."/>`.
+const SIMPLE: [(char, &str); 11] = [
+    (designcraft_doc::story::PAGE_NUMBER, "pageNumber"),
+    (designcraft_doc::story::SECTION_MARKER, "sectionMarker"),
+    (designcraft_doc::story::COLUMN_BREAK, "columnBreak"),
+    (designcraft_doc::story::FRAME_BREAK, "frameBreak"),
+    (designcraft_doc::story::PAGE_BREAK, "pageBreak"),
+    (designcraft_doc::story::INDENT_HERE, "indentHere"),
+    (designcraft_doc::story::RIGHT_INDENT_TAB, "rightIndentTab"),
+    (designcraft_doc::story::NEXT_PAGE_NUMBER, "nextPageNumber"),
+    (designcraft_doc::story::PREV_PAGE_NUMBER, "previousPageNumber"),
+    (designcraft_doc::story::ODD_PAGE_BREAK, "oddPageBreak"),
+    (designcraft_doc::story::EVEN_PAGE_BREAK, "evenPageBreak"),
+];
+
+/// The placeholder element for the marker `c` at byte `at` of `st`, if it is one.
+fn placeholder(d: &Document, st: &Story, at: usize, c: char) -> Option<String> {
+    if let Some(i) = designcraft_doc::vars::var_index(c) {
+        return d.text_variables.get(i).map(|v| format!("<var name=\"{}\"/>", esc(&v.name)));
+    }
+    if let Some(&(_, kind)) = SIMPLE.iter().find(|(m, _)| *m == c) {
+        return Some(format!("<mark kind=\"{kind}\"/>"));
+    }
+    let &(_, kind) = LISTED.iter().find(|(m, _)| *m == c)?;
+    let n = st.text[..at].matches(c).count();
+    if c != designcraft_doc::xref::XREF_MARK {
+        return Some(format!("<mark kind=\"{kind}\" id=\"{n}\"/>"));
+    }
+    // Text typed over the generated text is translated with the sentence it is in.
+    let typed = st.xrefs.get(n).and_then(|x| x.text.as_ref()).map(|t| format!(" text=\"{}\"", esc(t))).unwrap_or_default();
+    Some(format!("<xref id=\"{n}\"{typed}/>"))
+}
+
+/// `st`'s text `r` escaped, its markers as placeholder elements ([`placeholder`]); other private
+/// characters are left out.
+fn marked(d: &Document, st: &Story, r: std::ops::Range<usize>) -> String {
+    let mut out = String::new();
+    let mut from = r.start;
+    for (i, c) in st.text[r.clone()].char_indices() {
+        if !('\u{E000}'..='\u{E1FF}').contains(&c) {
+            continue;
+        }
+        let at = r.start + i;
+        out.push_str(&esc(&st.text[from..at]));
+        if let Some(ph) = placeholder(d, st, at, c) {
+            out.push_str(&ph);
+        }
+        from = at + c.len_utf8();
+    }
+    out.push_str(&esc(&st.text[from..r.end]));
+    out
+}
+
 /// A character style's element name: the style's name, characters a name can't hold as `_`.
 fn style_element(style: &str) -> String {
     let mut n: String = style.chars().map(|c| if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' }).collect();
@@ -251,7 +327,7 @@ fn char_style(f: &designcraft_doc::CharFormat) -> Option<&str> {
 
 /// A paragraph's text with inline-tagged runs as elements, and character-styled runs (inside
 /// those) as elements named after their style.
-fn para_xml(st: &designcraft_doc::Story, r: std::ops::Range<usize>) -> String {
+fn para_xml(d: &Document, st: &designcraft_doc::Story, r: std::ops::Range<usize>) -> String {
     let mut out = String::new();
     let (mut open, mut open_style): (Option<String>, Option<String>) = (None, None);
     for (rr, f) in st.runs() {
@@ -279,7 +355,7 @@ fn para_xml(st: &designcraft_doc::Story, r: std::ops::Range<usize>) -> String {
             }
             open_style = style;
         }
-        out.push_str(&esc(&plain(&st.text[a..b])));
+        out.push_str(&marked(d, st, a..b));
     }
     if let Some(s) = open_style {
         out.push_str(&format!("</{s}>"));
@@ -293,16 +369,16 @@ fn para_xml(st: &designcraft_doc::Story, r: std::ops::Range<usize>) -> String {
 const AID: &str = "http://ns.adobe.com/AdobeInDesign/4.0/";
 
 /// Paragraph `i` (range `r`) of `st`: its text, or its table as InDesign writes one.
-fn para_or_table_xml(st: &Story, i: usize, r: std::ops::Range<usize>) -> String {
+fn para_or_table_xml(d: &Document, st: &Story, i: usize, r: std::ops::Range<usize>) -> String {
     match st.paras.get(i).and_then(|p| p.table).and_then(|id| st.tables.get(&id)) {
-        Some(t) => table_xml(t),
-        None => para_xml(st, r),
+        Some(t) => table_xml(d, t),
+        None => para_xml(d, st, r),
     }
 }
 
 /// A table as InDesign's XML export writes one: `aid:` table and cells, each cell's paragraphs
 /// on lines of their own (tables in cells too).
-fn table_xml(t: &designcraft_doc::Table) -> String {
+fn table_xml(d: &Document, t: &designcraft_doc::Table) -> String {
     let (nr, nc) = (t.nrows(), t.ncols());
     let mut out = format!("<Table xmlns:aid=\"{AID}\" aid:table=\"table\" aid:trows=\"{nr}\" aid:tcols=\"{nc}\">");
     let owners = t.owners();
@@ -325,7 +401,7 @@ fn table_xml(t: &designcraft_doc::Table) -> String {
             };
             let id = if cell.source_id.is_empty() { String::new() } else { format!(" id=\"{}\"", esc(&cell.source_id)) };
             out.push_str(&format!("<Cell aid:table=\"cell\"{section} aid:crows=\"{rs}\" aid:ccols=\"{cs}\" aid:ccolwidth=\"{width}\"{id}>"));
-            let text: Vec<String> = cell.text.para_ranges().into_iter().enumerate().map(|(i, r)| para_or_table_xml(&cell.text, i, r)).collect();
+            let text: Vec<String> = cell.text.para_ranges().into_iter().enumerate().map(|(i, r)| para_or_table_xml(d, &cell.text, i, r)).collect();
             out.push_str(&text.join("\n"));
             out.push_str("</Cell>");
         }
@@ -334,8 +410,135 @@ fn table_xml(t: &designcraft_doc::Table) -> String {
     out
 }
 
+/// One tagged object's element, each line indented by `pad`; `None` for a story written already
+/// (another frame of its thread).
+fn element_xml(d: &Document, it: &Item, pad: &str, written: &mut std::collections::HashSet<StoryId>) -> Option<String> {
+    let tag = &it.xml_tag;
+    Some(match &it.content {
+        Content::Text(tf) => {
+            let st = d.story(tf.story).filter(|_| written.insert(tf.story))?;
+            let mapped = |style: &str| d.xml.style_map.iter().find(|(s, _)| s == style).map(|(_, t)| t.clone());
+            // Paragraph text with inline tags already escaped.
+            let paras: Vec<(Option<String>, String)> =
+                st.para_ranges().into_iter().enumerate().map(|(i, r)| (mapped(&st.paras[i].style), para_or_table_xml(d, st, i, r))).collect();
+            if paras.iter().any(|(m, _)| m.is_some()) {
+                let mut out = format!("{pad}<{tag}>\n");
+                for (m, text) in paras {
+                    match m {
+                        Some(t) => out.push_str(&format!("{pad}  <{t}>{text}</{t}>\n")),
+                        None => out.push_str(&format!("{pad}  {text}\n")),
+                    }
+                }
+                out.push_str(&format!("{pad}</{tag}>\n"));
+                out
+            } else {
+                format!("{pad}<{tag}>{}</{tag}>\n", paras.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n"))
+            }
+        }
+        Content::Graphic(g) => {
+            let name = d.assets.get(&g.asset).map(|a| a.link.clone().unwrap_or_else(|| a.name.clone())).unwrap_or_default();
+            format!("{pad}<{tag} href=\"file://{}\"/>\n", esc(&name))
+        }
+        _ => format!("{pad}<{tag}/>\n"),
+    })
+}
+
+/// A cross-reference format's definition as XML: its building blocks (`<pageNum />`, `<cs ..>`)
+/// as elements, the text between them escaped.
+fn definition_xml(def: &str) -> String {
+    let mut out = String::new();
+    let mut rest = def;
+    while let Some(i) = rest.find('<') {
+        let block = rest[i..].find('>').map(|j| &rest[i..=i + j]).filter(|b| {
+            let name = b.trim_start_matches('<').trim_start_matches('/');
+            name.starts_with(|c: char| c.is_ascii_alphabetic()) && !b[1..b.len() - 1].contains('<')
+        });
+        out.push_str(&esc(&rest[..i]));
+        match block {
+            Some(b) => {
+                out.push_str(b);
+                rest = &rest[i + b.len()..];
+            }
+            None => {
+                out.push_str("&lt;");
+                rest = &rest[i + 1..];
+            }
+        }
+    }
+    out.push_str(&esc(rest));
+    out
+}
+
+/// Every text of `st` (its own, its table cells', its notes'), for `f`.
+fn each_text<'a>(st: &'a Story, f: &mut impl FnMut(&'a Story)) {
+    f(st);
+    for t in st.tables.values() {
+        for c in &t.cells {
+            each_text(&c.text, f);
+        }
+    }
+    for n in st.notes.iter().chain(&st.endnotes) {
+        each_text(&n.text, f);
+    }
+}
+
+/// The definitions the exported text uses, for translation: the cross-reference formats and the
+/// text variables (their literal parts).
+fn definitions_xml(d: &Document, stories: &[StoryId]) -> String {
+    let (mut formats, mut vars): (Vec<&str>, Vec<usize>) = (Vec::new(), Vec::new());
+    for st in stories.iter().filter_map(|id| d.story(*id)) {
+        each_text(st, &mut |t| {
+            for x in &t.xrefs {
+                if !formats.contains(&x.format.as_str()) {
+                    formats.push(&x.format);
+                }
+            }
+            for i in t.text.chars().filter_map(designcraft_doc::vars::var_index) {
+                if !vars.contains(&i) {
+                    vars.push(i);
+                }
+            }
+        });
+    }
+    let mut out = String::new();
+    let used: Vec<_> = d.xref_formats.iter().filter(|f| formats.contains(&f.name.as_str())).collect();
+    if !used.is_empty() {
+        out.push_str("  <XrefFormats>\n");
+        for f in used {
+            out.push_str(&format!("    <format name=\"{}\">{}</format>\n", esc(&f.name), definition_xml(&f.definition)));
+        }
+        out.push_str("  </XrefFormats>\n");
+    }
+    vars.sort_unstable();
+    let vars: Vec<_> = vars.into_iter().filter_map(|i| d.text_variables.get(i)).collect();
+    if !vars.is_empty() {
+        use designcraft_doc::vars::VarKind;
+        out.push_str("  <TextVariables>\n");
+        for v in vars {
+            let mut parts = String::new();
+            let mut part = |name: &str, text: &str| {
+                if !text.is_empty() {
+                    parts.push_str(&format!("<{name}>{}</{name}>", esc(text)));
+                }
+            };
+            part("before", &v.before);
+            match &v.kind {
+                VarKind::Custom { text } => part("text", text),
+                VarKind::CreationDate { format } | VarKind::ModificationDate { format } | VarKind::OutputDate { format } => part("format", format),
+                _ => {}
+            }
+            part("after", &v.after);
+            out.push_str(&format!("    <var name=\"{}\">{parts}</var>\n", esc(&v.name)));
+        }
+        out.push_str("  </TextVariables>\n");
+    }
+    out
+}
+
 /// The document's tagged content as XML: its XML structure as InDesign writes it when it has one
-/// (read from an InDesign file), else the tagged frames in reading order.
+/// (read from an InDesign file), else the tagged frames in reading order: those on the document
+/// pages, then those on parent pages (in `<Masters>`, a `<master>` per parent spread), then the
+/// definitions their text uses.
 pub fn export_xml(d: &Document) -> String {
     export_xml_with(d, None)
 }
@@ -348,36 +551,32 @@ fn export_xml_with(d: &Document, xrefs: Option<&designcraft_compose::xref::XrefI
     let mut out = format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<{}>\n", root_name(d));
     // A story threaded through several tagged frames is written once, at its first.
     let mut written = std::collections::HashSet::new();
+    let mut masters: std::collections::BTreeMap<usize, String> = std::collections::BTreeMap::new();
+    // An anchored frame belongs where the frame before it in reading order (its host) is.
+    let mut parent: Option<usize> = None;
     for id in tagged(d) {
+        if let Some(loc) = d.find(id) {
+            parent = match loc.spread {
+                designcraft_doc::SpreadRef::Parent(i) => Some(i),
+                designcraft_doc::SpreadRef::Doc(_) => None,
+            };
+        }
         let Some(it) = any_item(d, id) else { continue };
-        let tag = &it.xml_tag;
-        match &it.content {
-            Content::Text(tf) => {
-                let Some(st) = d.story(tf.story).filter(|_| written.insert(tf.story)) else { continue };
-                let mapped = |style: &str| d.xml.style_map.iter().find(|(s, _)| s == style).map(|(_, t)| t.clone());
-                // Paragraph text with inline tags already escaped.
-                let paras: Vec<(Option<String>, String)> =
-                    st.para_ranges().into_iter().enumerate().map(|(i, r)| (mapped(&st.paras[i].style), para_or_table_xml(st, i, r))).collect();
-                if paras.iter().any(|(m, _)| m.is_some()) {
-                    out.push_str(&format!("  <{tag}>\n"));
-                    for (m, text) in paras {
-                        match m {
-                            Some(t) => out.push_str(&format!("    <{t}>{text}</{t}>\n")),
-                            None => out.push_str(&format!("    {text}\n")),
-                        }
-                    }
-                    out.push_str(&format!("  </{tag}>\n"));
-                } else {
-                    out.push_str(&format!("  <{tag}>{}</{tag}>\n", paras.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join("\n")));
-                }
-            }
-            Content::Graphic(g) => {
-                let name = d.assets.get(&g.asset).map(|a| a.link.clone().unwrap_or_else(|| a.name.clone())).unwrap_or_default();
-                out.push_str(&format!("  <{tag} href=\"file://{}\"/>\n", esc(&name)));
-            }
-            _ => out.push_str(&format!("  <{tag}/>\n")),
+        match parent {
+            None => out.push_str(&element_xml(d, it, "  ", &mut written).unwrap_or_default()),
+            Some(i) => masters.entry(i).or_default().push_str(&element_xml(d, it, "      ", &mut written).unwrap_or_default()),
         }
     }
+    if !masters.is_empty() {
+        out.push_str("  <Masters>\n");
+        for (i, body) in masters {
+            let label = d.parents.get(i).and_then(|sp| sp.parent.as_ref()).map(|p| p.label()).unwrap_or_default();
+            out.push_str(&format!("    <master name=\"{}\">\n{body}    </master>\n", esc(&label)));
+        }
+        out.push_str("  </Masters>\n");
+    }
+    let stories: Vec<StoryId> = written.into_iter().collect();
+    out.push_str(&definitions_xml(d, &stories));
     out.push_str(&format!("</{}>\n", root_name(d)));
     out
 }
@@ -401,6 +600,19 @@ struct Body {
     /// Inline elements: the text they hold (byte range of `text`) and their names, inner ones
     /// first.
     runs: Vec<(std::ops::Range<usize>, String)>,
+    /// The placeholders of markers that hold a list entry, at their byte in `text`.
+    marks: Vec<Mark>,
+}
+
+/// A placeholder of a marker that holds an entry of a story list ([`LISTED`]): its byte offset,
+/// the marker, the entry it stood for (its place among the story's markers of its kind) and, for
+/// a cross-reference, the text typed over it.
+#[derive(Clone)]
+struct Mark {
+    at: usize,
+    c: char,
+    id: usize,
+    text: Option<String>,
 }
 
 impl Body {
@@ -419,7 +631,12 @@ impl Body {
         for line in all.split('\n') {
             let start = at + line.len() - line.trim_start_matches(trim).len();
             let text = line.trim_matches(trim);
-            out.push(XPara { style: style.clone(), text: text.to_string(), runs: self.runs_in(start, text.len()) });
+            out.push(XPara {
+                style: style.clone(),
+                text: text.to_string(),
+                runs: self.runs_in(start, text.len()),
+                marks: self.marks_in(start, text.len()),
+            });
             at += line.len() + 1;
         }
         out
@@ -429,7 +646,12 @@ impl Body {
     fn para(&self, style: Option<String>) -> XPara {
         let text = self.text.trim();
         let start = self.text.len() - self.text.trim_start().len();
-        XPara { style, text: text.to_string(), runs: self.runs_in(start, text.len()) }
+        XPara { style, text: text.to_string(), runs: self.runs_in(start, text.len()), marks: self.marks_in(start, text.len()) }
+    }
+
+    /// The placeholders within `len` bytes from `start`.
+    fn marks_in(&self, start: usize, len: usize) -> Vec<Mark> {
+        self.marks.iter().filter(|m| m.at >= start && m.at < start + len).cloned().collect()
     }
 
     /// The runs within `len` bytes from `start`, in offsets from `start`.
@@ -443,11 +665,12 @@ impl Body {
     }
 }
 
-/// A paragraph to put in: its mapped paragraph style, text and inline runs.
+/// A paragraph to put in: its mapped paragraph style, text, inline runs and placeholders.
 struct XPara {
     style: Option<String>,
     text: String,
     runs: Vec<(std::ops::Range<usize>, String)>,
+    marks: Vec<Mark>,
 }
 
 /// A `<Table>`: its `<Cell>`s in order.
@@ -560,12 +783,25 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// Attribute `key` of `e`, unescaped.
+fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> std::result::Result<Option<String>, String> {
+    for a in e.attributes() {
+        let a = a.map_err(|e| e.to_string())?;
+        if a.key.local_name().as_ref() == key {
+            return Ok(Some(a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map_err(|e| e.to_string())?.to_string()));
+        }
+    }
+    Ok(None)
+}
+
 /// The elements under the root. Elements `inline` names are runs in the text holding them at
 /// any depth (character styles), never child elements.
-fn parse(xml: &str, inline: &dyn Fn(&str) -> bool) -> std::result::Result<Vec<Element>, String> {
+fn parse(xml: &str, inline: &dyn Fn(&str) -> bool, var: &dyn Fn(&str) -> Option<char>) -> std::result::Result<Vec<Element>, String> {
     use quick_xml::events::Event;
     let mut r = quick_xml::Reader::from_str(xml);
     let mut depth = 0usize;
+    // Per open element: whether it only wraps elements under the root (`<Masters>`, `<master>`).
+    let mut wrappers: Vec<bool> = Vec::new();
     let mut out: Vec<Element> = Vec::new();
     // What is open below the current element (depth 3 and deeper).
     let mut stack: Vec<Open> = Vec::new();
@@ -573,8 +809,13 @@ fn parse(xml: &str, inline: &dyn Fn(&str) -> bool) -> std::result::Result<Vec<El
     loop {
         match r.read_event().map_err(|e| e.to_string())? {
             Event::Start(e) => {
-                depth += 1;
                 let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                let wrapper = depth == 1 && (name == "Masters" || (name == "master" && wrappers.last() == Some(&true)));
+                wrappers.push(wrapper);
+                if wrapper {
+                    continue;
+                }
+                depth += 1;
                 if depth == 2 {
                     stack.clear();
                     out.push(Element { name, body: Body::default(), children: vec![], image: image_attrs(&e)? });
@@ -609,6 +850,28 @@ fn parse(xml: &str, inline: &dyn Fn(&str) -> bool) -> std::result::Result<Vec<El
                     t.cells.push(Body { id: cell_id(&e)?, ..Body::default() });
                 }
             }
+            // A marker's placeholder: the marker, and for a listed one which entry it stood for.
+            Event::Empty(e) if depth >= 2 && matches!(e.local_name().as_ref(), b"xref" | b"var" | b"mark") => {
+                let Some(el) = out.last_mut() else { continue };
+                let (c, id) = match e.local_name().as_ref() {
+                    b"var" => (attr(&e, b"name")?.and_then(|n| var(&n)), None),
+                    b"xref" => (Some(designcraft_doc::xref::XREF_MARK), attr(&e, b"id")?),
+                    _ => {
+                        let kind = attr(&e, b"kind")?.unwrap_or_default();
+                        match SIMPLE.iter().find(|(_, k)| *k == kind) {
+                            Some(&(c, _)) => (Some(c), None),
+                            None => (LISTED.iter().find(|(_, k)| *k == kind).map(|&(c, _)| c), attr(&e, b"id")?),
+                        }
+                    }
+                };
+                let Some(c) = c else { continue };
+                let text = attr(&e, b"text")?;
+                let b = open_body(&mut stack, el);
+                if let Some(id) = id.and_then(|v| v.parse().ok()) {
+                    b.marks.push(Mark { at: b.text.len(), c, id, text });
+                }
+                b.text.push(c);
+            }
             ev @ (Event::Text(_) | Event::GeneralRef(_) | Event::CData(_)) => {
                 let s = match ev {
                     Event::Text(t) => t.decode().map_err(|e| e.to_string())?.to_string(),
@@ -635,6 +898,9 @@ fn parse(xml: &str, inline: &dyn Fn(&str) -> bool) -> std::result::Result<Vec<El
                 }
             }
             Event::End(_) => {
+                if wrappers.pop() == Some(true) {
+                    continue;
+                }
                 if depth > 2
                     && let Some(open) = stack.pop()
                     && let Some(el) = out.last_mut()
@@ -749,7 +1015,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Tag Frames",
             [],
             None,
-            "{kinds?: [text, image] (default both), overwrite?: bool (retag tagged frames; default false), useNames?: bool (a valid XML Layers panel name is the tag unless another frame has it; default true)} — untagged frames on document pages, and text frames anchored in their text or table cells (right after their host), get their name or text_1, image_1, … in reading order → {tagged: [{id, tag, kind}]}",
+            "{kinds?: [text, image] (default both), overwrite?: bool (retag tagged frames; default false), parents?: bool (also the frames on parent pages; default false), useNames?: bool (a valid XML Layers panel name is the tag unless another frame has it; default true)} — untagged frames on document pages, and text frames anchored in their text or table cells (right after their host), get their name or text_1, image_1, … in reading order → {tagged: [{id, tag, kind}]}",
             has_doc,
             auto_tag
         ),
@@ -927,10 +1193,17 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
     if !s.doc()?.doc.xml.root_children.is_empty() {
         return super::xml_structure::import_by_id(s, &text);
     }
+    // The definitions are no frame's: they go into the cross-reference formats and variables.
+    let (text, formats) = take_section(&text, "XrefFormats");
+    let (text, variables) = take_section(&text, "TextVariables");
+    let defs = Definitions::parse(formats.as_deref(), variables.as_deref()).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     // Character styles by their element name.
     let char_styles: std::collections::HashMap<String, String> =
         s.doc()?.doc.styles.character.iter().map(|c| (style_element(&c.name), c.name.clone())).collect();
-    let elements = parse(&text, &|n| char_styles.contains_key(n)).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
+    let var_chars: std::collections::HashMap<String, char> =
+        s.doc()?.doc.text_variables.iter().enumerate().filter_map(|(i, v)| designcraft_doc::vars::var_char(i).map(|c| (v.name.clone(), c))).collect();
+    let elements =
+        parse(&text, &|n| char_styles.contains_key(n), &|n| var_chars.get(n).copied()).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     // XML with character-styled runs says where each style goes; XML without (written before
     // export wrote them) leaves the styles as they are.
     let styled = |n: &str| char_styles.contains_key(n);
@@ -1014,6 +1287,7 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
         fills.push((slot.1, paras, tables));
     }
     let mut placed = fills.len();
+    let definitions = if defs.is_empty() { 0 } else { s.edit(|d, _| Ok(defs.apply(d)))? };
     let mut fx = Fill { cs: char_styles, lost_cells: 0 };
     if !fills.is_empty() {
         fill_stories(s, fills, &mut fx)?;
@@ -1055,7 +1329,148 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
             Err(e) => failed.push(json!({"tag": tag, "href": image.href, "error": e.to_string()})),
         }
     }
-    Ok(json!({"placed": placed, "unmatched": unmatched, "unmatchedTags": unmatched_tags, "lostCells": fx.lost_cells, "failed": failed}))
+    Ok(
+        json!({"placed": placed, "definitions": definitions, "unmatched": unmatched, "unmatchedTags": unmatched_tags, "lostCells": fx.lost_cells, "failed": failed}),
+    )
+}
+
+/// `xml` without its `<name>…</name>` section, and the section's content.
+fn take_section(xml: &str, name: &str) -> (String, Option<String>) {
+    let (open, close) = (format!("<{name}>"), format!("</{name}>"));
+    match xml.find(&open).and_then(|a| xml[a..].find(&close).map(|b| (a, a + b))) {
+        Some((a, b)) => (format!("{}{}", &xml[..a], &xml[b + close.len()..]), Some(xml[a + open.len()..b].to_string())),
+        None => (xml.to_string(), None),
+    }
+}
+
+/// Translated definitions: cross-reference formats (name, definition) and text variables (name,
+/// part, text), as export writes them.
+#[derive(Default)]
+struct Definitions {
+    formats: Vec<(String, String)>,
+    vars: Vec<(String, String, String)>,
+}
+
+impl Definitions {
+    fn parse(formats: Option<&str>, vars: Option<&str>) -> std::result::Result<Definitions, String> {
+        use quick_xml::events::Event;
+        let mut out = Definitions::default();
+        if let Some(xml) = formats {
+            let mut r = quick_xml::Reader::from_str(xml);
+            let mut cur: Option<(String, String)> = None;
+            loop {
+                match r.read_event().map_err(|e| e.to_string())? {
+                    Event::Start(e) if e.local_name().as_ref() == b"format" => cur = Some((attr(&e, b"name")?.unwrap_or_default(), String::new())),
+                    Event::End(e) if e.local_name().as_ref() == b"format" => out.formats.extend(cur.take()),
+                    // Building blocks stay as they were written.
+                    Event::Empty(e) => {
+                        if let Some((_, def)) = cur.as_mut() {
+                            def.push_str(&format!("<{} />", String::from_utf8_lossy(&e).trim()));
+                        }
+                    }
+                    Event::Start(e) => {
+                        if let Some((_, def)) = cur.as_mut() {
+                            def.push_str(&format!("<{}>", String::from_utf8_lossy(&e).trim()));
+                        }
+                    }
+                    Event::End(e) => {
+                        if let Some((_, def)) = cur.as_mut() {
+                            def.push_str(&format!("</{}>", String::from_utf8_lossy(e.local_name().as_ref())));
+                        }
+                    }
+                    Event::Text(t) => {
+                        if let Some((_, def)) = cur.as_mut() {
+                            def.push_str(&t.decode().map_err(|e| e.to_string())?);
+                        }
+                    }
+                    Event::GeneralRef(g) => {
+                        if let Some((_, def)) = cur.as_mut() {
+                            def.push_str(&general_ref(&g)?);
+                        }
+                    }
+                    Event::Eof => break,
+                    _ => {}
+                }
+            }
+        }
+        if let Some(xml) = vars {
+            let mut r = quick_xml::Reader::from_str(xml);
+            let (mut var, mut part): (Option<String>, Option<(String, String)>) = (None, None);
+            loop {
+                match r.read_event().map_err(|e| e.to_string())? {
+                    Event::Start(e) if e.local_name().as_ref() == b"var" => var = attr(&e, b"name")?,
+                    Event::Start(e) => part = Some((String::from_utf8_lossy(e.local_name().as_ref()).to_string(), String::new())),
+                    Event::Text(t) => {
+                        if let Some((_, text)) = part.as_mut() {
+                            text.push_str(&t.decode().map_err(|e| e.to_string())?);
+                        }
+                    }
+                    Event::GeneralRef(g) => {
+                        if let Some((_, text)) = part.as_mut() {
+                            text.push_str(&general_ref(&g)?);
+                        }
+                    }
+                    Event::End(e) if e.local_name().as_ref() == b"var" => var = None,
+                    Event::End(_) => {
+                        if let (Some(v), Some((name, text))) = (&var, part.take()) {
+                            out.vars.push((v.clone(), name, text));
+                        }
+                    }
+                    Event::Eof => break,
+                    _ => {}
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.formats.is_empty() && self.vars.is_empty()
+    }
+
+    /// Puts the definitions into the document's formats and variables of those names; how many
+    /// changed.
+    fn apply(&self, d: &mut Document) -> usize {
+        use designcraft_doc::vars::VarKind;
+        let mut n = 0;
+        for (name, def) in &self.formats {
+            if let Some(f) = d.xref_formats.iter_mut().find(|f| f.name == *name && f.definition != *def) {
+                f.definition = def.clone();
+                n += 1;
+            }
+        }
+        for (name, part, text) in &self.vars {
+            let Some(v) = d.text_variables.iter_mut().find(|v| v.name == *name) else { continue };
+            let slot = match (part.as_str(), &mut v.kind) {
+                ("before", _) => &mut v.before,
+                ("after", _) => &mut v.after,
+                ("text", VarKind::Custom { text }) => text,
+                ("format", VarKind::CreationDate { format } | VarKind::ModificationDate { format } | VarKind::OutputDate { format }) => format,
+                _ => continue,
+            };
+            if slot != text {
+                *slot = text.clone();
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+/// An entity or character reference's text.
+fn general_ref(g: &quick_xml::events::BytesRef) -> std::result::Result<String, String> {
+    if let Some(c) = g.resolve_char_ref().map_err(|e| e.to_string())? {
+        return Ok(c.to_string());
+    }
+    Ok(match g.decode().map_err(|e| e.to_string())?.as_ref() {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        _ => "",
+    }
+    .to_string())
 }
 
 /// Character styles by element name, when the XML says where they go.
@@ -1097,6 +1512,8 @@ fn common_ends(a: &str, b: &str) -> (usize, usize) {
 /// take the character styles of the XML's runs, and no style outside them.
 fn fill_story(st: &mut Story, paras: &[XPara], tables: &[XTable], fx: &mut Fill) {
     let anchor = designcraft_doc::story::TABLE_ANCHOR;
+    // What the markers held: the text edits below drop the entries of the markers they replace.
+    let before = st.clone();
     let ranges = st.para_ranges();
     let keep_last = ranges.len() > 1 && ranges.last().is_some_and(|r| r.is_empty());
     let old_n = ranges.len() - usize::from(keep_last);
@@ -1163,6 +1580,7 @@ fn fill_story(st: &mut Story, paras: &[XPara], tables: &[XTable], fx: &mut Fill)
             pf.style = sty.clone();
         }
     }
+    put_back_marks(st, &before, paras);
     if let Some(cs) = fx.cs {
         let ranges = st.para_ranges();
         for (i, p) in paras.iter().enumerate() {
@@ -1177,6 +1595,48 @@ fn fill_story(st: &mut Story, paras: &[XPara], tables: &[XTable], fx: &mut Fill)
             }
         }
     }
+}
+
+/// Gives each marker the entry its placeholder stood for (from `before`, the story as it was), for
+/// each kind whose markers the text has as many of as the XML had placeholders; an entry goes to
+/// one marker only.
+fn put_back_marks(st: &mut Story, before: &Story, paras: &[XPara]) {
+    fn put<T: Clone>(list: &mut [std::sync::Arc<T>], old: &[std::sync::Arc<T>], ids: &[usize]) {
+        let mut used = std::collections::HashSet::new();
+        for (slot, &id) in list.iter_mut().zip(ids) {
+            if let Some(o) = old.get(id).filter(|_| used.insert(id)) {
+                *slot = o.clone();
+            }
+        }
+    }
+    use designcraft_doc::{OBJECT_MARK, endnotes, index, notes, xref};
+    let marks: Vec<&Mark> = paras.iter().flat_map(|p| &p.marks).collect();
+    for &(c, _) in &LISTED {
+        let ids: Vec<usize> = marks.iter().filter(|m| m.c == c).map(|m| m.id).collect();
+        if ids.is_empty() || st.text.matches(c).count() != ids.len() {
+            continue;
+        }
+        match c {
+            notes::FOOTNOTE_REF => put(&mut st.notes, &before.notes, &ids),
+            xref::ANCHOR_MARK => put(&mut st.anchors, &before.anchors, &ids),
+            xref::XREF_MARK => put(&mut st.xrefs, &before.xrefs, &ids),
+            index::INDEX_MARK => put(&mut st.index_refs, &before.index_refs, &ids),
+            OBJECT_MARK => put(&mut st.objects, &before.objects, &ids),
+            endnotes::ENDNOTE_REF => put(&mut st.endnotes, &before.endnotes, &ids),
+            endnotes::NOTE_MARK => put(&mut st.editorial, &before.editorial, &ids),
+            _ => {}
+        }
+    }
+    // Text typed over a cross-reference, as translated.
+    let typed: Vec<Option<&String>> = marks.iter().filter(|m| m.c == xref::XREF_MARK).map(|m| m.text.as_ref()).collect();
+    if typed.len() == st.xrefs.len() {
+        for (x, t) in st.xrefs.iter_mut().zip(typed) {
+            if let Some(t) = t.filter(|t| x.text.as_ref() != Some(*t)) {
+                std::sync::Arc::make_mut(x).text = Some(t.clone());
+            }
+        }
+    }
+    st.rev = st.rev.wrapping_add(1);
 }
 
 /// The XML table's cells put into `t`'s cells, each in place like a story: a cell with an `id`
@@ -1493,6 +1953,102 @@ mod tests {
         assert!(s.doc().unwrap().doc.anchored_item(inner[1]).unwrap().xml_tag.is_empty());
     }
 
+    /// Markers travel as placeholders: a translation may move them, and import gives each its
+    /// cross-reference, variable or anchored object back. The formats and variables the text
+    /// uses are written once, translated and put back.
+    #[test]
+    fn markers_round_trip_as_placeholders_with_their_definitions() {
+        use designcraft_doc::vars::{TextVariable, VarKind, var_char};
+        use designcraft_doc::xref::{CrossRef, XREF_MARK};
+        use designcraft_doc::{AnchorPosition, AnchoredObject, OBJECT_MARK, StoryId, story::PAGE_NUMBER};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s
+            .execute("frame.create", &json!({"rect": [72, 72, 500, 300], "content": "text", "text": "Siehe X. Stand V, Seite P O", "caret": false}))
+            .unwrap();
+        let sid = StoryId(f["story"].as_u64().unwrap());
+        let shape = s.execute("frame.create", &json!({"rect": [600, 72, 650, 120], "content": "unassigned"})).unwrap();
+        let shape = designcraft_doc::ItemId(shape["id"].as_u64().unwrap());
+        s.edit(|d, _| {
+            d.text_variables
+                .push(TextVariable { before: "Stand: ".into(), ..TextVariable::new("Stand", VarKind::Custom { text: "Mai 2026".into() }) });
+            let v = var_char(d.text_variables.len() - 1).unwrap();
+            let item = d.item(shape).unwrap().clone();
+            std::sync::Arc::make_mut(&mut d.spreads[0]).items.retain(|i| i.id != shape);
+            let st = d.story_mut(sid).unwrap();
+            // "Siehe X. Stand V, Seite P O": X a cross-reference, V the variable, P the page number,
+            // O an anchored object.
+            let text = st.text.replace('X', &XREF_MARK.to_string()).replace('V', &v.to_string()).replace('P', &PAGE_NUMBER.to_string());
+            let o = text.rfind('O').unwrap();
+            st.replace(0..st.text.len(), &text[..o]);
+            st.insert_object(st.text.len(), AnchoredObject::new(item, AnchorPosition::default()));
+            st.xrefs[0] = std::sync::Arc::new(CrossRef { target: 42, format: "Full Paragraph & Page Number".into(), ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
+        s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(
+            x.contains(
+                r#"<body>Siehe <xref id="0"/>. Stand <var name="Stand"/>, Seite <mark kind="pageNumber"/> <mark kind="object" id="0"/></body>"#
+            ),
+            "{x}"
+        );
+        assert!(x.contains(r#"<format name="Full Paragraph &amp; Page Number">&quot;<fullPara />&quot; on page <pageNum /></format>"#), "{x}");
+        assert!(x.contains(r#"<var name="Stand"><before>Stand: </before><text>Mai 2026</text></var>"#), "{x}");
+        // The translation moves the cross-reference and translates the definitions.
+        let back = r#"<Root><body>Status <var name="Stand"/>, page <mark kind="pageNumber"/>. See <xref id="0"/> <mark kind="object" id="0"/></body>
+            <XrefFormats><format name="Full Paragraph &amp; Page Number">"<fullPara />" auf Seite <pageNum /></format></XrefFormats>
+            <TextVariables><var name="Stand"><before>Status: </before><text>May 2026</text></var></TextVariables></Root>"#;
+        let r = s.execute("file.importXml", &json!({"text": back})).unwrap();
+        assert_eq!(r["definitions"], 3, "{r}");
+        let d = &s.doc().unwrap().doc;
+        let st = d.story(sid).unwrap();
+        let v = var_char(d.text_variables.len() - 1).unwrap();
+        assert_eq!(st.text, format!("Status {v}, page {PAGE_NUMBER}. See {XREF_MARK} {OBJECT_MARK}"));
+        assert_eq!(st.xrefs[0].target, 42, "the cross-reference keeps its destination");
+        assert_eq!(st.objects.len(), 1);
+        assert_eq!(st.objects[0].item.id, shape, "the anchored object is the same object");
+        let format = d.xref_formats.iter().find(|f| f.name == "Full Paragraph & Page Number").unwrap();
+        assert_eq!(format.definition, "\"<fullPara />\" auf Seite <pageNum />");
+        let var = d.text_variables.last().unwrap();
+        assert_eq!((var.before.as_str(), &var.kind), ("Status: ", &VarKind::Custom { text: "May 2026".into() }));
+    }
+
+    /// With `parents`, autoTag tags the frames on the parent pages too; export writes them in
+    /// `<Masters>`, after the document pages' frames, and import fills them.
+    #[test]
+    fn parent_page_frames_are_tagged_exported_and_filled_on_request() {
+        use designcraft_doc::{ParaFormat, SpreadRef};
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("frame.create", &json!({"rect": [72, 72, 500, 120], "content": "text", "text": "Seite", "caret": false})).unwrap();
+        let (fid, sid) = s
+            .edit(|d, _| {
+                let layer = d.default_layer();
+                Ok(d.add_text_frame(
+                    SpreadRef::Parent(0),
+                    designcraft_geom::Rect::new(72.0, 700.0, 400.0, 740.0),
+                    layer,
+                    "Notizen",
+                    ParaFormat::default(),
+                )?)
+            })
+            .unwrap();
+        let r = s.execute("xml.autoTag", &json!({})).unwrap();
+        assert_eq!(r["tagged"].as_array().unwrap().len(), 1, "parent pages only on request: {r}");
+        let r = s.execute("xml.autoTag", &json!({"parents": true})).unwrap();
+        assert_eq!(r["tagged"][0]["id"], fid.0, "{r}");
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        let label = s.doc().unwrap().doc.parents[0].parent.as_ref().unwrap().label();
+        let at = |t: &str| x.find(t).unwrap_or_else(|| panic!("{t} in {x}"));
+        assert!(at("<text_1>Seite</text_1>") < at(&format!("<master name=\"{label}\">")), "{x}");
+        assert!(at(&format!("<master name=\"{label}\">")) < at("<text_2>Notizen</text_2>"), "{x}");
+        let back = x.replace("Notizen", "Notes").replace("Seite", "Page");
+        s.execute("file.importXml", &json!({"text": back})).unwrap();
+        assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "Notes");
+    }
+
     /// Cells from a file keep its IDs: export names each cell by its `id`, and import puts a cell
     /// into the cell of its ID wherever it is in the XML; an ID the table hasn't is lost.
     #[test]
@@ -1731,7 +2287,7 @@ mod tests {
 
     #[test]
     fn parse_keeps_text_nested_below_a_child_element() {
-        let els = super::parse("<root><story><note>See the <term>x</term> y</note></story></root>", &|_| false).unwrap();
+        let els = super::parse("<root><story><note>See the <term>x</term> y</note></story></root>", &|_| false, &|_| None).unwrap();
         assert_eq!(els.len(), 1);
         let children: Vec<(&str, &str)> = els[0].children.iter().map(|(n, b)| (n.as_str(), b.text.as_str())).collect();
         assert_eq!(children, [("note", "See the x y")]);
