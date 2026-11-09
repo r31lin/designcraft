@@ -765,26 +765,6 @@ pub fn specs() -> Vec<CommandSpec> {
             list_cells(st, None, 0, &|t, r, c| shown.get(&(t, r, c)).map(|f| f.0), &mut cells);
             Ok(json!({"story": sid.0, "cells": cells}))
         }),
-        cmd!(query "xml.cells", "Table Cells", [], None, "{id} → {story, cells: [{table, row, col, depth, id?, text, frame?}]}: the cells of the tables in a text frame's story, row by row (a merged cell once), each followed by the cells of tables in it (`depth` 1, …: `table`, `row` and `col` are then the story's cell holding them), with the frame each is laid out in", has_doc, |s, p| {
-            const ID: &str = "xml.cells";
-            let d = &s.doc()?.doc;
-            let frame = p.get("id").and_then(Value::as_u64).map(ItemId).ok_or_else(|| bad(ID, "give the text frame's id"))?;
-            let sid = d.item(frame).and_then(|it| it.text_frame()).map(|tf| tf.story).ok_or_else(|| bad(ID, "not a text frame"))?;
-            let st = d.story(sid).ok_or_else(|| bad(ID, "no story"))?;
-            // Where each cell is laid out: the first frame showing it.
-            let composed = s.cache.get(d, sid, None);
-            let mut shown: std::collections::HashMap<(u64, usize, usize), ItemId> = std::collections::HashMap::new();
-            for ft in &composed.frames {
-                for frag in &ft.tables {
-                    for c in &frag.cells {
-                        shown.entry((frag.table, c.row, c.col)).or_insert(ft.frame);
-                    }
-                }
-            }
-            let mut cells = Vec::new();
-            list_cells(st, None, 0, &|t, r, c| shown.get(&(t, r, c)).map(|f| f.0), &mut cells);
-            Ok(json!({"story": sid.0, "cells": cells}))
-        }),
         cmd!(noundo "file.exportXml", "Export XML…", ["File"], None, "{path?} — the tagged content in reading order → {path, bytes} (no path: {text})", has_doc, |s, p| {
             let d = &s.doc()?.doc;
             // Cross-references in the XML structure show their page, found by composing.
