@@ -1185,8 +1185,21 @@ fn import_xml(s: &mut Session, p: &Value) -> Result<Value> {
         s.doc()?.doc.styles.character.iter().map(|c| (style_element(&c.name), c.name.clone())).collect();
     let var_chars: std::collections::HashMap<String, char> =
         s.doc()?.doc.text_variables.iter().enumerate().filter_map(|(i, v)| designcraft_doc::vars::var_char(i).map(|c| (v.name.clone(), c))).collect();
-    let elements =
-        parse(&text, &|n| char_styles.contains_key(n), &|n| var_chars.get(n).copied()).map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
+    // Tags the document puts on text only (not on a frame, not mapped to a paragraph style), such
+    // as sentences: under a frame's element they are text in their paragraph, like a character
+    // style, not paragraphs of their own.
+    let text_tags: std::collections::HashSet<String> = {
+        let d = &s.doc()?.doc;
+        let on_frames: std::collections::HashSet<&str> = d.placed_items().into_iter().map(|it| it.xml_tag.as_str()).collect();
+        d.xml
+            .tags
+            .iter()
+            .map(|t| t.name.clone())
+            .filter(|t| !on_frames.contains(t.as_str()) && !d.xml.style_map.iter().any(|(_, m)| m == t))
+            .collect()
+    };
+    let elements = parse(&text, &|n| char_styles.contains_key(n) || text_tags.contains(n), &|n| var_chars.get(n).copied())
+        .map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     // XML with character-styled runs says where each style goes; XML without (written before
     // export wrote them) leaves the styles as they are.
     let styled = |n: &str| char_styles.contains_key(n);
@@ -2030,6 +2043,36 @@ mod tests {
         let back = x.replace("Notizen", "Notes").replace("Seite", "Page");
         s.execute("file.importXml", &json!({"text": back})).unwrap();
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().text, "Notes");
+    }
+
+    /// Text tagged inline (sentences) right under a frame's element is text, not paragraph
+    /// elements: export and import leave every paragraph where it was, around tables too.
+    #[test]
+    fn inline_tags_under_a_frame_element_stay_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let f = s
+            .execute(
+                "frame.create",
+                &json!({"rect": [72, 72, 500, 400], "content": "text", "text": "Kopf
+Erster Satz.
+Zweiter Satz.", "caret": false}),
+            )
+            .unwrap();
+        let sid = f["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        for (a, b) in [(9, 21), (22, 35)] {
+            s.execute("text.select", &json!({"story": sid, "anchor": a, "focus": b})).unwrap();
+            s.execute("xml.tagText", &json!({"tag": "sentence"})).unwrap();
+        }
+        s.execute("xml.tag", &json!({"tag": "body", "ids": [f["id"]]})).unwrap();
+        let text = |s: &Session| s.doc().unwrap().doc.story(designcraft_doc::StoryId(sid)).unwrap().text.clone();
+        let before = text(&s);
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(x.contains("<sentence>Erster Satz.</sentence>"), "{x}");
+        s.execute("file.importXml", &json!({"text": x.replace("Erster Satz.", "First sentence.")})).unwrap();
+        assert_eq!(text(&s), before.replace("Erster Satz.", "First sentence."));
     }
 
     /// Cells from a file keep its IDs: export names each cell by its `id`, and import puts a cell
