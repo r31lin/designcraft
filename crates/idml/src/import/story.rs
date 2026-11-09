@@ -23,14 +23,24 @@ impl<'r> Importer<'r> {
             notes: Vec::new(),
             anchors: Vec::new(),
             xrefs: Vec::new(),
+            link_srcs: Vec::new(),
             index_refs: Vec::new(),
             objects: Vec::new(),
             table_breaks: Vec::new(),
         };
         self.walk_story(e, &mut b, &default_para, &CharAttrs::default(), &CharFormat::default(), None);
-        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, table_breaks, .. } = b;
+        let StoryBuilder { text, mut paras, runs, last, tables: tbls, notes, anchors, xrefs, index_refs, objects, table_breaks, link_srcs, .. } = b;
         for (t, before, after) in table_breaks {
             self.xml.breaks.insert(t, (before, after));
+        }
+        for (me, start, end) in link_srcs {
+            // A cell's or a footnote's story is built under the `StoryId(0)` placeholder, so a
+            // range recorded against it names no story of the document (noted in review).
+            if id.0 == 0 {
+                self.nested_link_srcs.insert(me);
+            } else {
+                self.link_text_srcs.insert(me, (id, start, end));
+            }
         }
         let mut chars: Vec<CharRun> = runs.into_iter().filter(|r| r.len > 0).collect();
         if chars.is_empty() {
@@ -50,6 +60,11 @@ impl<'r> Importer<'r> {
         let inner = id.0 == 0;
         for (k, (me, name)) in anchors.into_iter().enumerate() {
             let aid = if inner { self.alloc() } else { (id.0 << 24) | (k as u64 + 1) };
+            // A cell's or a footnote's anchor takes an id of its own, so cross-references find
+            // it; hyperlinks can't point at it yet and are dropped with a warning.
+            if inner {
+                self.nested_anchors.insert(me.clone());
+            }
             self.anchor_ids.insert(me, aid);
             anchor_list.push(Arc::new(designcraft_doc::TextAnchor { id: aid, name }));
         }
@@ -197,6 +212,15 @@ impl<'r> Importer<'r> {
                         // at all rather than kept as a 1 x 1 (noted in review).
                         if let Some(t) = self.table(c) {
                             b.push_table(t, pf, cf);
+                        }
+                    }
+                    // The source wraps the text the link covers: its children are ordinary ranges
+                    // and content, so the range is where the text stood before and after (#1446).
+                    "HyperlinkTextSource" => {
+                        let start = b.text.len();
+                        self.walk_story(c, b, pf, pchars, cf, brk);
+                        if b.text.len() > start {
+                            b.link_srcs.push((c.get("Self").unwrap_or("").to_string(), start, b.text.len()));
                         }
                     }
                     "HyperlinkTextDestination" | "ParagraphDestination" => {
@@ -445,6 +469,8 @@ struct StoryBuilder {
     anchors: Vec<(String, String)>,
     index_refs: Vec<designcraft_doc::IndexRef>,
     xrefs: Vec<XrefSource>,
+    /// `HyperlinkTextSource` Self and the byte range of the text it wrapped (#1446).
+    link_srcs: Vec<(String, usize, usize)>,
     objects: Vec<designcraft_doc::AnchoredObject>,
     /// Tables (id) and whether a paragraph break was added before and after each one's anchor.
     table_breaks: Vec<(u64, bool, bool)>,
