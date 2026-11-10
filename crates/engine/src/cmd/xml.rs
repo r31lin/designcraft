@@ -482,8 +482,27 @@ fn each_text<'a>(st: &'a Story, f: &mut impl FnMut(&'a Story)) {
     }
 }
 
-/// The definitions the exported text uses, for translation: the cross-reference formats and the
-/// text variables (their literal parts).
+/// Whether a cross-reference format's definition has text of its own (`on page`, quotation
+/// marks), besides its building blocks: such text is in the document's language.
+fn has_literal_text(def: &str) -> bool {
+    let xml = definition_xml(def);
+    let mut in_block = false;
+    xml.chars().any(|c| match c {
+        '<' => {
+            in_block = true;
+            false
+        }
+        '>' => {
+            in_block = false;
+            false
+        }
+        c => !in_block && !c.is_whitespace(),
+    })
+}
+
+/// The definitions for translation: every cross-reference format and text variable with text of
+/// its own (a new cross-reference or variable may use one the text doesn't yet), and any other the
+/// exported text uses.
 fn definitions_xml(d: &Document, stories: &[StoryId]) -> String {
     let (mut formats, mut vars): (Vec<&str>, Vec<usize>) = (Vec::new(), Vec::new());
     for st in stories.iter().filter_map(|id| d.story(*id)) {
@@ -501,7 +520,7 @@ fn definitions_xml(d: &Document, stories: &[StoryId]) -> String {
         });
     }
     let mut out = String::new();
-    let used: Vec<_> = d.xref_formats.iter().filter(|f| formats.contains(&f.name.as_str())).collect();
+    let used: Vec<_> = d.xref_formats.iter().filter(|f| has_literal_text(&f.definition) || formats.contains(&f.name.as_str())).collect();
     if !used.is_empty() {
         out.push_str("  <XrefFormats>\n");
         for f in used {
@@ -509,10 +528,14 @@ fn definitions_xml(d: &Document, stories: &[StoryId]) -> String {
         }
         out.push_str("  </XrefFormats>\n");
     }
-    vars.sort_unstable();
-    let vars: Vec<_> = vars.into_iter().filter_map(|i| d.text_variables.get(i)).collect();
+    use designcraft_doc::vars::VarKind;
+    let has_text = |v: &designcraft_doc::vars::TextVariable| {
+        !v.before.is_empty()
+            || !v.after.is_empty()
+            || matches!(&v.kind, VarKind::Custom { text: t } | VarKind::CreationDate { format: t } | VarKind::ModificationDate { format: t } | VarKind::OutputDate { format: t } if !t.is_empty())
+    };
+    let vars: Vec<_> = d.text_variables.iter().enumerate().filter(|(i, v)| has_text(v) || vars.contains(i)).map(|(_, v)| v).collect();
     if !vars.is_empty() {
-        use designcraft_doc::vars::VarKind;
         out.push_str("  <TextVariables>\n");
         for v in vars {
             let mut parts = String::new();
@@ -538,13 +561,14 @@ fn definitions_xml(d: &Document, stories: &[StoryId]) -> String {
 /// The document's tagged content as XML: its XML structure as InDesign writes it when it has one
 /// (read from an InDesign file), else the tagged frames in reading order: those on the document
 /// pages, then those on parent pages (in `<Masters>`, a `<master>` per parent spread), then the
-/// definitions their text uses.
+/// definitions for translation.
 pub fn export_xml(d: &Document) -> String {
-    export_xml_with(d, None)
+    export_xml_with(d, None, true)
 }
 
-/// [`export_xml`], cross-references showing the pages `xrefs` finds for them.
-fn export_xml_with(d: &Document, xrefs: Option<&designcraft_compose::xref::XrefIndex>) -> String {
+/// [`export_xml`], cross-references showing the pages `xrefs` finds for them, with or without the
+/// definitions (which a DTD doesn't describe).
+fn export_xml_with(d: &Document, xrefs: Option<&designcraft_compose::xref::XrefIndex>, definitions: bool) -> String {
     if !d.xml.root_children.is_empty() {
         return super::xml_structure::export(d, xrefs);
     }
@@ -576,7 +600,9 @@ fn export_xml_with(d: &Document, xrefs: Option<&designcraft_compose::xref::XrefI
         out.push_str("  </Masters>\n");
     }
     let stories: Vec<StoryId> = written.into_iter().collect();
-    out.push_str(&definitions_xml(d, &stories));
+    if definitions {
+        out.push_str(&definitions_xml(d, &stories));
+    }
     out.push_str(&format!("</{}>\n", root_name(d)));
     out
 }
@@ -1096,7 +1122,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let d = &s.doc()?.doc;
             // Cross-references in the XML structure show their page, found by composing.
             let xrefs = (!d.xml.root_children.is_empty()).then(|| s.cache.xref_index(d));
-            let text = export_xml_with(d, xrefs.as_deref());
+            let text = export_xml_with(d, xrefs.as_deref(), true);
             match str_param(p, "path") {
                 Some(path) => {
                     #[cfg(not(target_arch = "wasm32"))]
@@ -1158,7 +1184,7 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, _| {
                 let d = &s.doc()?.doc;
                 let dtd = crate::dtd::parse(&d.xml.dtd).map_err(|e| bad("xml.validate", e))?;
-                let problems = crate::dtd::validate(&dtd, &export_xml(d));
+                let problems = crate::dtd::validate(&dtd, &export_xml_with(d, None, false));
                 Ok(json!({"valid": problems.is_empty(), "problems": problems}))
             }
         ),
@@ -2038,6 +2064,33 @@ mod tests {
         assert_eq!(format.definition, "\"<fullPara />\" auf Seite <pageNum />");
         let var = d.text_variables.last().unwrap();
         assert_eq!((var.before.as_str(), &var.kind), ("Status: ", &VarKind::Custom { text: "May 2026".into() }));
+    }
+
+    /// Every cross-reference format and text variable with text of its own goes out for
+    /// translation, used or not: a cross-reference or variable inserted later is in the language
+    /// too. A format of building blocks only stays out; a DTD validates without them.
+    #[test]
+    fn export_writes_every_format_and_variable_with_text_and_import_translates_them() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("variables.define", &json!({"name": "Stand", "type": "custom", "text": "May 2026"})).unwrap();
+        let f = s.execute("frame.create", &json!({"rect": [72, 72, 400, 150], "content": "text", "text": "Body", "caret": false})).unwrap();
+        s.execute("xml.tag", &json!({"tag": "story", "ids": [f["id"]]})).unwrap();
+        let x = s.execute("file.exportXml", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+        assert!(x.contains(r#"<format name="Page Number">page <pageNum /></format>"#), "{x}");
+        assert!(!x.contains(r#"<format name="Paragraph Number">"#), "{x}");
+        assert!(x.contains(r#"<var name="Stand"><text>May 2026</text></var>"#), "{x}");
+        let back = x
+            .replace(r#"<format name="Page Number">page <pageNum /></format>"#, r#"<format name="Page Number">Seite <pageNum /></format>"#)
+            .replace("<text>May 2026</text>", "<text>Mai 2026</text>");
+        let r = s.execute("file.importXml", &json!({"text": back})).unwrap();
+        assert_eq!(r["definitions"], 2, "{r}");
+        let d = &s.doc().unwrap().doc;
+        assert_eq!(d.xref_formats.iter().find(|f| f.name == "Page Number").unwrap().definition, "Seite <pageNum />");
+        let v = d.text_variables.iter().find(|v| v.name == "Stand").unwrap();
+        assert_eq!(v.kind, designcraft_doc::vars::VarKind::Custom { text: "Mai 2026".into() });
+        s.execute("xml.loadDtd", &json!({"text": "<!ELEMENT Root (story)><!ELEMENT story (#PCDATA)>"})).unwrap();
+        assert_eq!(s.execute("xml.validate", &json!({})).unwrap()["valid"], true);
     }
 
     /// With `parents`, autoTag tags the frames on the parent pages too; export writes them in
