@@ -218,9 +218,6 @@ impl<'r> Importer<'r> {
             cell.first_baseline_min = min.clamp(0.0, 8640.0);
         }
         cell.rotation = ce.num("RotationAngle").unwrap_or(cell.rotation);
-        if cell.rotation != 0.0 {
-            self.rotated_cells += 1;
-        }
         for (i, side) in ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"].iter().enumerate() {
             let attrs = self.cell_stroke_attrs(ce, side);
             attrs.apply_to(&mut cell.strokes[i]);
