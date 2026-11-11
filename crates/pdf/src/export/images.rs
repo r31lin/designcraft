@@ -152,13 +152,80 @@ pub(super) struct CmykImage(pub(super) Arc<designcraft_images::CmykRaster>);
 
 /// A CMYK TIFF as a DeviceCMYK image. `None` when it can't be read as CMYK.
 pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode) -> Option<Image> {
-    let r = designcraft_images::decode_cmyk_tiff(data)?;
+    cmyk_image(designcraft_images::decode_cmyk_tiff(data)?, mode)
+}
+
+fn cmyk_image(r: designcraft_images::CmykRaster, mode: RasterMode) -> Option<Image> {
     // krilla panics when the channel lengths don't match the size.
     let pixels = usize::try_from(r.width).ok()?.checked_mul(usize::try_from(r.height).ok()?)?;
     if r.cmyk.len() != pixels.checked_mul(4)? || r.alpha.as_ref().is_some_and(|a| a.len() != pixels) {
         return None;
     }
     Image::from_custom(CmykImage(Arc::new(r)), mode.interpolate).ok()
+}
+
+/// Images placed above this many times the export's `downsample_ppi` are resampled to it, as a
+/// screen PDF preset does: an image only slightly over it keeps its pixels.
+pub(super) const DOWNSAMPLE_ABOVE: f64 = 1.5;
+
+/// The pixel size a raster of `pixels` drawn `placed` points wide and high is resampled to for
+/// `ppi`, or `None` when it keeps its own: its effective resolution (pixels per inch on the page,
+/// as InDesign's Effective PPI) is at most [`DOWNSAMPLE_ABOVE`] × `ppi` on both axes.
+pub(super) fn downsampled_size(pixels: (u32, u32), placed: (f64, f64), ppi: f64) -> Option<(u32, u32)> {
+    let axis = |px: u32, pt: f64| -> Option<(u32, bool)> {
+        let inches = pt / 72.0;
+        if !(inches.is_finite() && inches > 0.0 && ppi.is_finite() && ppi > 0.0) || px == 0 {
+            return None;
+        }
+        let above = f64::from(px) / inches > ppi * DOWNSAMPLE_ABOVE;
+        // At least one pixel, never more than the image has.
+        Some(((inches * ppi).round().clamp(1.0, f64::from(px)) as u32, above))
+    };
+    let (w, above_w) = axis(pixels.0, placed.0)?;
+    let (h, above_h) = axis(pixels.1, placed.1)?;
+    (above_w || above_h).then_some((w, h)).filter(|size| *size != pixels)
+}
+
+/// `data` resampled to `size` (area averaging) and written as JPEG with `compress` (when it has
+/// no transparency), losslessly otherwise, keeping its grey, RGB or CMYK and its profile. `None`
+/// when it can't be resampled here (a CMYK JPEG, which passes through, or a raster that doesn't
+/// decode): the caller writes it at full size.
+pub(super) fn resampled(data: &[u8], size: (u32, u32), mode: RasterMode, compress: bool, rgb_only: bool) -> Option<Image> {
+    use image::ImageEncoder;
+    let (w, h) = size;
+    if w == 0 || h == 0 || designcraft_images::too_large_to_decode(data) || designcraft_images::is_cmyk_jpeg(data) {
+        return None;
+    }
+    if !rgb_only && designcraft_images::is_cmyk_tiff(data) {
+        // The inks keep their values: averaged as four channels, never through RGB.
+        let r = designcraft_images::decode_cmyk_tiff(data)?;
+        let cmyk = image::RgbaImage::from_raw(r.width, r.height, r.cmyk)?;
+        let alpha = match r.alpha {
+            Some(a) => Some(image::imageops::thumbnail(&image::GrayImage::from_raw(r.width, r.height, a)?, w, h).into_raw()),
+            None => None,
+        };
+        let cmyk = image::imageops::thumbnail(&cmyk, w, h).into_raw();
+        return cmyk_image(designcraft_images::CmykRaster { width: w, height: h, cmyk, alpha }, mode);
+    }
+    // As `recompress` reads it: the file's own pixels and profile. PSDs, palette TIFFs… `image`
+    // doesn't read, and CMYK TIFFs in an RGB-only export, come as display RGB.
+    let own = if designcraft_images::is_cmyk_tiff(data) { None } else { image::load_from_memory(data).ok() };
+    let (img, icc) = match own {
+        Some(img) => (img, embedded_icc(data)),
+        None => (image::DynamicImage::ImageRgba8(designcraft_images::decode_rgba(data)?), None),
+    };
+    let small = img.thumbnail_exact(w, h);
+    // The smaller raster goes through the usual conversions as a PNG with the same profile.
+    let mut png = Vec::new();
+    let mut enc = image::codecs::png::PngEncoder::new_with_quality(&mut png, image::codecs::png::CompressionType::Fast, Default::default());
+    if let Some(icc) = icc {
+        enc.set_icc_profile(icc).ok()?;
+    }
+    small.write_with_encoder(enc).ok()?;
+    if compress && let Some(img) = recompress(&png, mode) {
+        return Some(img);
+    }
+    lossless(&Arc::new(png), Some(image::ImageFormat::Png), mode)
 }
 
 #[cfg(test)]
@@ -223,6 +290,7 @@ mod image_content_cache_tests {
             warnings: Vec::new(),
             images: HashMap::new(),
             images_by_content: ImageContentCache::default(),
+            resampled: HashMap::new(),
             image_conversions: 0,
             pdfs: HashMap::new(),
             variants: HashMap::new(),
@@ -275,7 +343,7 @@ mod image_content_cache_tests {
                 fill: Default::default(),
                 layer_options: None,
             };
-            ex.graphic_unclipped(&mut surface, &graphic, hidden.as_deref());
+            ex.graphic_unclipped(&mut surface, &graphic, hidden.as_deref(), Affine::IDENTITY);
             assert!(ex.layer_error.is_none());
             assert_eq!(ex.pdf_preparations, count, "count actual preparations, not writer resource deduplication");
         }
@@ -553,6 +621,25 @@ mod eps_tests {
 #[cfg(test)]
 mod recompress_tests {
     use super::*;
+
+    /// Effective resolution is pixels over placed inches on each axis; only images above 1.5 ×
+    /// the target are resampled, to the target, never up.
+    #[test]
+    fn downsampled_size_follows_the_placed_resolution() {
+        // 600 × 400 pixels over 1 × 2/3 inch: 600 ppi.
+        assert_eq!(downsampled_size((600, 400), (72.0, 48.0), 150.0), Some((150, 100)));
+        // 7360 × 4912 at 10 %, as a catalogue places a 300 ppi photo: 3000 ppi.
+        assert_eq!(downsampled_size((7360, 4912), (176.64, 117.888), 150.0), Some((368, 246)));
+        // 200 ppi is not above 225: kept.
+        assert_eq!(downsampled_size((600, 400), (216.0, 144.0), 150.0), None);
+        // One axis above is enough (a stretched image); the other is not resampled up.
+        assert_eq!(downsampled_size((600, 40), (72.0, 72.0), 150.0), Some((150, 40)));
+        // Rotated, mirrored or empty placements and bad resolutions don't panic.
+        for (px, placed, ppi) in [((600, 400), (0.0, 48.0), 150.0), ((0, 400), (72.0, 48.0), 150.0), ((600, 400), (72.0, 48.0), f64::NAN)] {
+            assert_eq!(downsampled_size(px, placed, ppi), None);
+        }
+        assert_eq!(downsampled_size((600, 400), (1e-9, 1e-9), 150.0), Some((1, 1)));
+    }
 
     /// A raster past the RGBA budget is refused before `recompress` decodes it (#1586).
     #[test]

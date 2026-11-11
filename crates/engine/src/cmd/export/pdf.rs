@@ -60,6 +60,11 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         Some(s) => Standard::parse(s).ok_or_else(|| bad(ID, format!("unknown standard `{s}` (none, x4, x1a, a2b)")))?,
         None => Standard::None,
     };
+    // Images placed above 1.5 × this resolution are resampled to it (a screen PDF).
+    let downsample_ppi = match p.get("ppi") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_f64().filter(|v| (36.0..=2400.0).contains(v)).ok_or_else(|| bad(ID, "`ppi`: 36–2400 pixels per inch"))?),
+    };
     let created = match p.get("created") {
         None | Some(Value::Null) => None,
         Some(v) => Some(v.as_i64().ok_or_else(|| bad(ID, "`created`: Unix seconds, an integer"))?),
@@ -71,6 +76,7 @@ pub(crate) fn options(p: &Value, page_count: usize) -> Result<PdfOptions> {
         marks,
         standard,
         compress_images: p.get("compressImages").and_then(Value::as_bool).unwrap_or(false),
+        downsample_ppi,
         title: str_param(p, "title").map(str::to_string),
         author: str_param(p, "author").map(str::to_string),
         tagged: p.get("tagged").and_then(Value::as_bool).unwrap_or(false),
@@ -711,5 +717,44 @@ mod overset_tests {
         // And a page on another spread entirely is still not reported.
         let r = s.execute("file.exportPdf", &json!({"pages": [1], "spreads": true})).unwrap();
         assert!(about(&r).is_empty(), "the cover's spread holds no overset frame: {r}");
+    }
+}
+
+#[cfg(test)]
+mod downsample_tests {
+    use serde_json::json;
+
+    use crate::Session;
+    use crate::cmd::{base64_decode, base64_encode};
+
+    /// The widths of the image XObjects in an exported PDF.
+    fn image_widths(r: &serde_json::Value) -> Vec<u32> {
+        use hayro_syntax::object::Name;
+        let pdf = hayro_syntax::Pdf::new(base64_decode(r["base64"].as_str().unwrap())).unwrap();
+        pdf.objects()
+            .into_iter()
+            .filter_map(|o| o.into_stream())
+            .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+            .map(|s| s.dict().get::<u32>("Width").unwrap())
+            .collect()
+    }
+
+    /// `ppi` downsamples images placed above 1.5 × it; a bad value is refused.
+    #[test]
+    fn export_pdf_downsamples_to_ppi() {
+        let png = designcraft_render::Rendered { width: 200, height: 100, pixels: [20, 120, 220, 255].repeat(200 * 100) }.to_png();
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        s.execute("file.place", &json!({"base64": base64_encode(&png), "name": "photo.png", "x": 72, "y": 72})).unwrap();
+        // A PNG without a resolution of its own is placed at 72 ppi.
+        let r = s.execute("file.exportPdf", &json!({})).unwrap();
+        assert_eq!(image_widths(&r), [200]);
+        let r = s.execute("file.exportPdf", &json!({"ppi": 36, "compressImages": true})).unwrap();
+        assert_eq!(image_widths(&r), [100]);
+        let r = s.execute("file.exportPdf", &json!({"ppi": 72})).unwrap();
+        assert_eq!(image_widths(&r), [200], "at its own resolution");
+        for bad in [json!(0), json!(-150), json!("150"), json!(100_000)] {
+            assert!(s.execute("file.exportPdf", &json!({"ppi": bad})).is_err(), "{bad}");
+        }
     }
 }

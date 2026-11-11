@@ -1118,3 +1118,120 @@ fn an_item_a_parent_overrode_and_deleted_is_not_exported() {
     std::sync::Arc::make_mut(&mut d.parents[1]).pages[0].overridden.push(box_id);
     assert!(!has_box(&d), "removed on B, so the page using B exports no box");
 }
+
+/// A grey TIFF as cameras and Photoshop write it: LZW, one 8-bit sample, no alpha.
+fn grey_lzw_tiff(w: u32, h: u32) -> Vec<u8> {
+    let px: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| ((x * 7 + y * 3) % 256) as u8)).collect();
+    let mut b = Vec::new();
+    tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut b))
+        .unwrap()
+        .with_compression(tiff::encoder::Compression::Lzw)
+        .write_image::<tiff::encoder::colortype::Gray8>(w, h, &px)
+        .unwrap();
+    b
+}
+
+/// `data` placed at `ppi` (its pixels spread over `px / ppi` inches), coloured with `swatch`.
+fn place_at(d: &mut Document, data: Vec<u8>, px: (u32, u32), ppi: f64, swatch: Option<&str>) {
+    place(d, data, px);
+    let id = d.spreads[0].items.last().unwrap().id;
+    if let designcraft_doc::Content::Graphic(g) = &mut d.item_mut(id).unwrap().content {
+        g.xf = designcraft_geom::Affine::translate((72.0, 72.0)) * designcraft_geom::Affine::scale(72.0 / ppi);
+        if let Some(sw) = swatch {
+            g.fill = Fill::swatch(sw);
+        }
+    }
+}
+
+fn with_spot(d: &mut Document) {
+    d.swatches.push(Swatch {
+        name: "PANTONE Test".into(),
+        value: SwatchValue::Color { color: Color::cmyk(1.0, 0.5, 0.0, 0.0), color_type: ColorType::Spot },
+        locked: false,
+        named: true,
+        hidden: false,
+    });
+}
+
+/// Every image XObject: its /Filter, /ColorSpace (`?` when not a name) and pixel size.
+fn image_streams(bytes: &[u8]) -> Vec<(String, String, u32, u32)> {
+    use hayro_syntax::object::Name;
+    let pdf = hayro_syntax::Pdf::new(bytes.to_vec()).expect("parse");
+    let name = |s: &hayro_syntax::object::Stream<'_>, k: &str| s.dict().get::<Name>(k).map_or("?".to_string(), |n| n.as_str().to_string());
+    pdf.objects()
+        .into_iter()
+        .filter_map(|o| o.into_stream())
+        .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+        .map(|s| (name(&s, "Filter"), name(&s, "ColorSpace"), s.dict().get::<u32>("Width").unwrap(), s.dict().get::<u32>("Height").unwrap()))
+        .collect()
+}
+
+/// Compress Images left a greyscale photo coloured by a swatch, as catalogues place them, at
+/// full size and lossless: its coverage went in as a Flate image of every pixel.
+#[test]
+fn compressed_images_include_greyscale_tiffs_coloured_by_a_swatch() {
+    let tif = grey_lzw_tiff(64, 32);
+    for (swatch, compress_images, filter) in
+        [(None, true, "DCTDecode"), (Some("PANTONE Test"), true, "DCTDecode"), (Some("PANTONE Test"), false, "FlateDecode")]
+    {
+        let mut d = doc_with_text("x");
+        with_spot(&mut d);
+        place_at(&mut d, tif.clone(), (64, 32), 72.0, swatch);
+        let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { compress_images, ..Default::default() }).unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        let images = image_streams(&r.bytes);
+        assert_eq!(images, [(filter.to_string(), "DeviceGray".to_string(), 64, 32)], "{swatch:?} {compress_images}");
+        assert_eq!(String::from_utf8_lossy(&r.bytes).contains("PANTONE#20Test"), swatch.is_some(), "still on the spot plate");
+    }
+}
+
+/// With a downsampling resolution, an image placed above 1.5 × it is resampled to it, in its own
+/// colour space, and written as compression asks; one placed at or near it keeps its pixels.
+#[test]
+fn images_placed_above_the_downsample_resolution_are_resampled() {
+    let grey = grey_lzw_tiff(600, 400);
+    let rgb = {
+        let px = image::RgbImage::from_fn(600, 400, |x, y| image::Rgb([(x % 256) as u8, (y % 256) as u8, 90]));
+        let mut b = Vec::new();
+        px.write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+        b
+    };
+    let cmyk = {
+        let px: Vec<u8> = (0..600 * 400).flat_map(|i| [0, 0, 0, (i % 256) as u8]).collect();
+        let mut b = Vec::new();
+        tiff::encoder::TiffEncoder::new(std::io::Cursor::new(&mut b)).unwrap().write_image::<tiff::encoder::colortype::CMYK8>(600, 400, &px).unwrap();
+        b
+    };
+    let export = |data: &[u8], placed_ppi: f64, swatch: Option<&str>, opts: PdfOptions| {
+        let mut d = doc_with_text("x");
+        with_spot(&mut d);
+        place_at(&mut d, data.to_vec(), (600, 400), placed_ppi, swatch);
+        let r = export_pdf_with_report(&d, &Cache::new(), &opts).unwrap();
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        image_streams(&r.bytes)
+    };
+    let at = |ppi: f64, compress_images: bool| PdfOptions { downsample_ppi: Some(ppi), compress_images, ..Default::default() };
+    let one = |f: &str, cs: &str, w: u32, h: u32| vec![(f.to_string(), cs.to_string(), w, h)];
+
+    // 600 ppi on the page, 150 asked: a quarter of the pixels on each side.
+    assert_eq!(export(&grey, 600.0, None, at(150.0, false)), one("FlateDecode", "DeviceGray", 150, 100));
+    assert_eq!(export(&grey, 600.0, None, at(150.0, true)), one("DCTDecode", "DeviceGray", 150, 100));
+    assert_eq!(export(&grey, 600.0, Some("PANTONE Test"), at(150.0, true)), one("DCTDecode", "DeviceGray", 150, 100));
+    assert_eq!(export(&rgb, 600.0, None, at(150.0, true)), one("DCTDecode", "DeviceRGB", 150, 100));
+    assert_eq!(export(&rgb, 600.0, None, at(150.0, false)), one("FlateDecode", "DeviceRGB", 150, 100));
+    assert_eq!(export(&cmyk, 600.0, None, at(150.0, true)), one("FlateDecode", "DeviceCMYK", 150, 100), "inks stay inks");
+    // 200 ppi is within 1.5 × 150; without a resolution nothing is resampled.
+    assert_eq!(export(&grey, 200.0, None, at(150.0, false)), one("FlateDecode", "DeviceGray", 600, 400));
+    assert_eq!(export(&grey, 600.0, None, PdfOptions::default()), one("FlateDecode", "DeviceGray", 600, 400));
+}
+
+/// The frame's own scale counts: a 300 ppi image in a frame scaled to half is 600 ppi on the page.
+#[test]
+fn downsampling_counts_the_frames_scale() {
+    let mut d = doc_with_text("x");
+    place_at(&mut d, grey_lzw_tiff(600, 400), (600, 400), 300.0, None);
+    let id = d.spreads[0].items.last().unwrap().id;
+    d.item_mut(id).unwrap().xf = designcraft_geom::Affine::scale(0.5);
+    let r = export_pdf_with_report(&d, &Cache::new(), &PdfOptions { downsample_ppi: Some(150.0), ..Default::default() }).unwrap();
+    assert_eq!(image_streams(&r.bytes), [("FlateDecode".to_string(), "DeviceGray".to_string(), 150, 100)]);
+}

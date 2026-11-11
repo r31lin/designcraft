@@ -104,6 +104,7 @@ fn export_booklet_inner(doc: &Document, cache: &Cache, opts: &BookletOptions) ->
         warnings,
         images: HashMap::new(),
         images_by_content: ImageContentCache::default(),
+        resampled: HashMap::new(),
         #[cfg(test)]
         image_conversions: 0,
         pdfs: HashMap::new(),

@@ -20,7 +20,8 @@
 //! - **Overprint:** Overprint Fill, Stroke and Gap, overprinting text and 100% [Black] (when
 //!   Appearance of Black says so) as `/op` and `/OP` with `/OPM 1`; left out of PDF/A.
 //! - **Images:** clipped to their frame; JPEG data is passed through, PNG/GIF/WebP are embedded
-//!   losslessly (or re-encoded as JPEG with [`PdfOptions::compress_images`]). PDF/X-4 and PDF/A
+//!   losslessly (or re-encoded as JPEG with [`PdfOptions::compress_images`]), and images placed
+//!   well above [`PdfOptions::downsample_ppi`] are resampled to it. PDF/X-4 and PDF/A
 //!   images are written without interpolation. In PDF/X-4 an RGB image without a profile of its own
 //!   carries sRGB (`assets/icc/sRGB-v2-magic.icc`).
 //! - **Text as real text:** the composed glyph runs are emitted with embedded, subsetted fonts and a
@@ -132,6 +133,9 @@ pub struct PdfOptions {
     /// Re-encode non-JPEG raster images as JPEG (quality 90) when they have no transparency.
     /// Off = lossless (JPEG data is always passed through unchanged).
     pub compress_images: bool,
+    /// Downsample raster images to this resolution (pixels per inch on the page) when they are
+    /// placed above 1.5 times it, as a screen PDF does. `None` keeps every image's pixels.
+    pub downsample_ppi: Option<f64>,
     /// Flate-compress content streams.
     pub compress: bool,
     /// Title for the metadata; `None` = the document title.
@@ -172,6 +176,7 @@ impl Default for PdfOptions {
             marks: Marks::NONE,
             standard: Standard::None,
             compress_images: false,
+            downsample_ppi: None,
             compress: true,
             title: None,
             author: None,

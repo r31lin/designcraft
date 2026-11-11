@@ -1,5 +1,7 @@
 use super::common::{device, tf, to_path};
-use super::images::{CMYK_FALLBACK_WARNING, ConvertedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, lossless, recompress};
+use super::images::{
+    CMYK_FALLBACK_WARNING, ConvertedImage, RasterMode, cmyk_tiff, downsampled_size, embedded_icc, jpeg, lossless, recompress, resampled,
+};
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
 
@@ -58,6 +60,41 @@ impl Exporter<'_> {
             "a placed PDF is newer than the {v} this export writes ({}): save it as {v} or older and place it again",
             self.too_new.join(", ")
         )))
+    }
+
+    /// The raster an asset placed as `g` is drawn with, `to_page` mapping its frame to the page:
+    /// resampled to [`PdfOptions::downsample_ppi`] when it is placed well above it, else the
+    /// asset's own ([`Exporter::load_image`]).
+    fn placed_image(&mut self, g: &designcraft_doc::Graphic, to_page: Affine) -> Option<Image> {
+        if let Some((data, size)) = self.downsample(g, to_page) {
+            let key = (g.asset, size);
+            let img = match self.resampled.get(&key) {
+                Some(img) => img.clone(),
+                None => {
+                    let mode = RasterMode::for_standard(self.opts.standard);
+                    let img = resampled(&data, size, mode, self.opts.compress_images, self.rgb_only);
+                    self.resampled.insert(key, img.clone());
+                    img
+                }
+            };
+            if img.is_some() {
+                return img;
+            }
+        }
+        self.load_image(g.asset)
+    }
+
+    /// The raster data of `g` (an EPS's preview) and the pixel size it is resampled to, when the
+    /// export downsamples and `g` is placed well above its resolution.
+    fn downsample(&self, g: &designcraft_doc::Graphic, to_page: Affine) -> Option<(Arc<Vec<u8>>, (u32, u32))> {
+        let ppi = self.opts.downsample_ppi?;
+        let asset = self.doc.assets.get(&g.asset)?;
+        let data = if designcraft_images::is_eps(&asset.data) { Arc::new(designcraft_images::eps_proxy(&asset.data)?.0) } else { asset.data.clone() };
+        let pixels = designcraft_images::pixel_size(&data)?;
+        // The graphic's own axes, in page points: what its pixels are spread over.
+        let [a, b, c, d, _, _] = (to_page * g.xf).as_coeffs();
+        let placed = (g.size.0.abs() * a.hypot(b), g.size.1.abs() * c.hypot(d));
+        Some((data, downsampled_size(pixels, placed, ppi)?))
     }
 
     pub(super) fn load_image(&mut self, id: AssetId) -> Option<Image> {
@@ -127,34 +164,35 @@ impl Exporter<'_> {
     /// Draw a placed graphic, inside its clipping path when it has one. `hidden` is the
     /// placed PDF's layer choice: `None` keeps the file's defaults, `Some(&[])` shows every layer.
     /// Retained IDML graphic-layer options are not applied when drawing, so they warn here.
-    pub(crate) fn graphic(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) {
+    /// `to_page` maps the frame to the page, for the placed resolution.
+    pub(crate) fn graphic(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>, to_page: Affine) {
         if g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides) {
             self.warn(designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING);
         }
         match g.clip_region().map(|(region, even_odd)| (to_path(&region), even_odd)) {
             Some((Some(clip), even_odd)) => {
                 s.push_clip_path(&clip, if even_odd { &FillRule::EvenOdd } else { &FillRule::NonZero });
-                self.graphic_unclipped(s, g, hidden);
+                self.graphic_unclipped(s, g, hidden, to_page);
                 s.pop();
             }
             // A degenerate outline shows nothing, or everything when inverted.
             Some((None, even_odd)) => {
                 if even_odd {
-                    self.graphic_unclipped(s, g, hidden);
+                    self.graphic_unclipped(s, g, hidden, to_page);
                 }
             }
-            None => self.graphic_unclipped(s, g, hidden),
+            None => self.graphic_unclipped(s, g, hidden, to_page),
         }
     }
 
-    pub(super) fn graphic_unclipped(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) {
+    pub(super) fn graphic_unclipped(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>, to_page: Affine) {
         if self.graphic_media_placeholder(s, g) || self.graphic_placed_pdf(s, g, hidden) || self.graphic_placed_svg(s, g) {
             return;
         }
-        if self.colorized(s, g) {
+        if self.colorized(s, g, to_page) {
             return;
         }
-        let Some(img) = self.load_image(g.asset) else { return };
+        let Some(img) = self.placed_image(g, to_page) else { return };
         let Some(size) = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32) else { return };
         s.push_transform(&tf(g.xf));
         s.draw_image(img, size);
@@ -280,16 +318,23 @@ impl Exporter<'_> {
     /// painted through the image's ink coverage (its darkness), over 0% ink for a greyscale
     /// image, whose white is opaque. `false`, drawing nothing, when the image keeps its own
     /// colours: no swatch, one that no longer exists, a colour image.
-    fn colorized(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic) -> bool {
+    /// The coverage is downsampled and compressed as the image itself would be.
+    fn colorized(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, to_page: Affine) -> bool {
         if g.fill.is_none() {
             return false;
         }
         let Some(asset) = self.doc.assets.get(&g.asset) else { return false };
         let Some(tone) = designcraft_images::tone(&asset.data) else { return false };
         let Some(paint) = self.swatch_color(&g.fill.swatch, g.fill.tint) else { return false };
-        let Some(coverage) = designcraft_images::decode_rgba(&asset.data).and_then(|img| CoverageImage::new(&img)) else { return false };
+        let Some(rgba) = designcraft_images::decode_rgba(&asset.data) else { return false };
+        let rgba = match self.downsample(g, to_page) {
+            Some((_, (w, h))) => image::imageops::thumbnail(&rgba, w, h),
+            None => rgba,
+        };
+        let Some(coverage) = CoverageImage::new(&rgba) else { return false };
         let interpolate = RasterMode::for_standard(self.opts.standard).interpolate;
-        let Ok(mask) = Image::from_custom(coverage, interpolate) else { return false };
+        let mask = if self.opts.compress_images { coverage.jpeg(interpolate) } else { None };
+        let Some(mask) = mask.or_else(|| Image::from_custom(coverage, interpolate).ok()) else { return false };
         let size = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32);
         let (Some(size), Some(rect)) = (size, to_path(&Rect::new(0.0, 0.0, g.size.0, g.size.1).to_path(0.1))) else { return false };
         s.push_transform(&tf(g.xf));

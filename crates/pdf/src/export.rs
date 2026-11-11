@@ -74,6 +74,8 @@ pub(crate) struct Exporter<'a> {
     // Immutable export options (including rgb_only) make bytes the complete conversion key.
     // PDF-page/SVG/media routing precedes this path. Failures remain per AssetId.
     images_by_content: ImageContentCache,
+    /// Rasters resampled for `downsample_ppi`, by asset and pixel size.
+    resampled: HashMap<(AssetId, (u32, u32)), Option<Image>>,
     #[cfg(test)]
     image_conversions: usize,
     /// Placed PDFs (embedded as vector pages) and their page counts.
@@ -114,6 +116,14 @@ impl CoverageImage {
         }
         let grey = rgba.pixels().map(|p| ((u16::from(255 - p[0]) * u16::from(p[3]) + 127) / 255) as u8).collect();
         Some(Self { grey: Arc::new(grey), size })
+    }
+
+    /// The coverage as a grey JPEG (quality 90), for exports that compress images.
+    fn jpeg(&self, interpolate: bool) -> Option<Image> {
+        let mut buf = Vec::new();
+        let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90);
+        image::ImageEncoder::write_image(enc, &self.grey, self.size.0, self.size.1, image::ExtendedColorType::L8).ok()?;
+        Image::from_jpeg(buf.into(), interpolate).ok()
     }
 
     /// Coverage given directly, one byte per pixel; `None` when the size doesn't match.
