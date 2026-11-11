@@ -511,15 +511,17 @@ impl<'a> Ex<'a> {
                 csrs.push(c);
             }
             self.apply_tracked_changes(s, &f, &mut csrs, para_br, r.end);
-            self.push_ranges(&mut psr, s, &f, csrs, para_br, r.end);
+            for c in self.marked_ranges(s, &f, csrs, para_br, r.end) {
+                psr.push(c);
+            }
         }
         psr
     }
 
-    /// The ranges of a paragraph into its `ParagraphStyleRange`, each marked with its inline XML
-    /// element. The paragraph's end belongs to the element of its line feed: a range of its own when
-    /// that isn't the element of the text before it.
-    fn push_ranges(&mut self, psr: &mut El, s: &Story, f: &CharFormat, mut csrs: Vec<El>, para_br: bool, para_end: usize) {
+    /// A paragraph's ranges, each marked with its inline XML element. The paragraph's end belongs to
+    /// the element of its line feed: a range of its own when that isn't the element of the text
+    /// before it.
+    fn marked_ranges(&mut self, s: &Story, f: &CharFormat, mut csrs: Vec<El>, para_br: bool, para_end: usize) -> Vec<El> {
         let mut own_break = None;
         if para_br && f.over.change.is_none() {
             let nl = s.char_format_at(para_end + 1).over.xml_element;
@@ -536,14 +538,14 @@ impl<'a> Ex<'a> {
                 own_break = Some((c, nl));
             }
         }
-        for mut c in csrs {
-            super::xml_structure::mark_element(&mut c, f.over.xml_element);
-            psr.push(c);
+        for c in &mut csrs {
+            super::xml_structure::mark_element(c, f.over.xml_element);
         }
         if let Some((mut c, nl)) = own_break {
             super::xml_structure::mark_element(&mut c, nl);
-            psr.push(c);
+            csrs.push(c);
         }
+        csrs
     }
 
     pub(super) fn psr_el(&mut self, pf: &ParaFormat) -> El {

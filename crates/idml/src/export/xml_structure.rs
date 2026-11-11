@@ -179,12 +179,18 @@ impl<'a> Ex<'a> {
             let mut keep = Vec::new();
             for n in std::mem::take(&mut psr.children) {
                 match n {
-                    Node::El(mut c) if c.get(ELEMENT_MARK).is_some() => {
-                        let id = c.get(ELEMENT_MARK).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-                        c.attrs.retain(|(k, _)| k != ELEMENT_MARK);
-                        leaves.push(Leaf { para: p, chain: self.inline_chain(id), node: c });
-                    }
                     Node::El(c) if c.name == "Properties" => keep.push(Node::El(c)),
+                    Node::El(mut c) => {
+                        // A range carries its element; ranges wrapped in something of their own (a
+                        // hyperlink source) give the wrapper the element of the first one.
+                        let id = match c.get(ELEMENT_MARK).and_then(|v| v.parse::<u64>().ok()) {
+                            Some(id) => Some(id),
+                            None => take_marks(&mut c),
+                        };
+                        c.attrs.retain(|(k, _)| k != ELEMENT_MARK);
+                        let chain = id.map(|id| self.inline_chain(id)).unwrap_or_default();
+                        leaves.push(Leaf { para: p, chain, node: c });
+                    }
                     // Anything else of the paragraph stays at its place: before its text.
                     other => leaves.push(Leaf { para: p, chain: Vec::new(), node: wrap_node(other) }),
                 }
@@ -367,6 +373,24 @@ struct Leaf {
     para: usize,
     chain: Vec<u64>,
     node: El,
+}
+
+/// Removes the marks of the ranges inside `el`; the first one's element, if any.
+fn take_marks(el: &mut El) -> Option<u64> {
+    let mut first = None;
+    fn walk(e: &mut El, first: &mut Option<u64>) {
+        for n in &mut e.children {
+            if let Node::El(c) = n {
+                if let Some(v) = c.get(ELEMENT_MARK).and_then(|v| v.parse::<u64>().ok()) {
+                    first.get_or_insert(v);
+                }
+                c.attrs.retain(|(k, _)| k != ELEMENT_MARK);
+                walk(c, first);
+            }
+        }
+    }
+    walk(el, &mut first);
+    first
 }
 
 /// Consecutive leaves with the same element at `depth` (or none).
