@@ -138,7 +138,7 @@ impl<'a> Ex<'a> {
     /// and the separator (as InDesign stores them).
     fn footnote_el(&mut self, note: &Story) -> El {
         let mut el = El::new("Footnote");
-        let mut paras = self.story_paras(note);
+        let mut paras = self.story_paras_marked(note);
         let lead = vec![Node::Pi("ACE".into(), "4".into()), Node::Text(self.d.footnote_options.separator.clone())];
         if let Some(Node::El(csr)) =
             paras.first_mut().and_then(|p| p.children.iter_mut().find(|n| matches!(n, Node::El(e) if e.name == "CharacterStyleRange")))
@@ -157,7 +157,7 @@ impl<'a> Ex<'a> {
                 }
             }
         }
-        for p in paras {
+        for p in self.wrap_inline_xml(paras) {
             el.push(p);
         }
         el
@@ -186,7 +186,8 @@ impl<'a> Ex<'a> {
                     if s.direction == designcraft_doc::TextDirection::RightToLeft { "RightToLeftDirection" } else { "LeftToRightDirection" },
                 ),
         );
-        for psr in self.story_paras(s) {
+        let paras = self.story_paras(s);
+        for psr in self.story_xml(s.id.0, paras) {
             el.push(psr);
         }
         el
@@ -303,8 +304,14 @@ impl<'a> Ex<'a> {
         }
     }
 
-    /// `ParagraphStyleRange`s of a story (or a table cell's story).
+    /// `ParagraphStyleRange`s of a story (or a table cell's story), with its inline XML elements.
     pub(super) fn story_paras(&mut self, s: &Story) -> Vec<El> {
+        let paras = self.story_paras_marked(s);
+        self.wrap_inline_xml(paras)
+    }
+
+    /// `ParagraphStyleRange`s whose ranges still carry their inline XML element (see `wrap_inline_xml`).
+    pub(super) fn story_paras_marked(&mut self, s: &Story) -> Vec<El> {
         let ranges = s.para_ranges();
         let n = ranges.len();
         ranges.into_iter().enumerate().map(|(pi, r)| self.story_para(s, pi, r, pi + 1 == n)).collect()
@@ -376,7 +383,8 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     if let Some(t) = s.para_table(pi) {
-                        out.push(Node::El(self.table_el(t)));
+                        let table = self.table_el(t);
+                        out.push(Node::El(self.table_xml(t.id, table)));
                     }
                 } else if ch == designcraft_doc::ANCHOR_MARK {
                     flush_text(&mut cur, &mut pending);
@@ -397,6 +405,10 @@ impl<'a> Ex<'a> {
                     flush_content(&mut pending, &mut out);
                     let k = s.text[..seg_start + ci].matches(designcraft_doc::OBJECT_MARK).count();
                     if let Some(el) = self.anchored_object(s, k) {
+                        let el = match s.objects.get(k) {
+                            Some(o) => self.anchored_xml(&o.item, el),
+                            None => el,
+                        };
                         out.push(Node::El(el));
                     }
                 } else if ch == designcraft_doc::INDEX_MARK {
@@ -499,11 +511,39 @@ impl<'a> Ex<'a> {
                 csrs.push(c);
             }
             self.apply_tracked_changes(s, &f, &mut csrs, para_br, r.end);
-            for c in csrs {
-                psr.push(c);
-            }
+            self.push_ranges(&mut psr, s, &f, csrs, para_br, r.end);
         }
         psr
+    }
+
+    /// The ranges of a paragraph into its `ParagraphStyleRange`, each marked with its inline XML
+    /// element. The paragraph's end belongs to the element of its line feed: a range of its own when
+    /// that isn't the element of the text before it.
+    fn push_ranges(&mut self, psr: &mut El, s: &Story, f: &CharFormat, mut csrs: Vec<El>, para_br: bool, para_end: usize) {
+        let mut own_break = None;
+        if para_br && f.over.change.is_none() {
+            let nl = s.char_format_at(para_end + 1).over.xml_element;
+            if nl != f.over.xml_element
+                && let Some(last) = csrs.last_mut()
+                && matches!(last.children.last(), Some(Node::El(b)) if b.name == "Br")
+            {
+                let br = last.children.pop();
+                if last.children.iter().all(|n| matches!(n, Node::El(p) if p.name == "Properties")) {
+                    csrs.pop();
+                }
+                let mut c = self.csr_el(f);
+                c.children.extend(br);
+                own_break = Some((c, nl));
+            }
+        }
+        for mut c in csrs {
+            super::xml_structure::mark_element(&mut c, f.over.xml_element);
+            psr.push(c);
+        }
+        if let Some((mut c, nl)) = own_break {
+            super::xml_structure::mark_element(&mut c, nl);
+            psr.push(c);
+        }
     }
 
     pub(super) fn psr_el(&mut self, pf: &ParaFormat) -> El {
