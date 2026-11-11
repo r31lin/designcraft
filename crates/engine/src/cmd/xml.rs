@@ -823,6 +823,26 @@ fn attr(e: &quick_xml::events::BytesStart, key: &[u8]) -> std::result::Result<Op
 /// How deep elements may nest: deeper XML is refused rather than built (and dropped) recursively.
 const MAX_XML_DEPTH: usize = 64;
 
+/// The elements with an image (`href`) at any depth, in order: the images of XML whose text goes
+/// into elements by their Ids.
+fn images_anywhere(xml: &str) -> std::result::Result<Vec<Element>, String> {
+    use quick_xml::events::Event;
+    let mut r = quick_xml::Reader::from_str(xml);
+    let mut out = Vec::new();
+    loop {
+        match r.read_event().map_err(|e| e.to_string())? {
+            Event::Start(e) | Event::Empty(e) => {
+                if let Some(image) = image_attrs(&e)? {
+                    let name = String::from_utf8_lossy(e.local_name().as_ref()).to_string();
+                    out.push(Element { name, body: Body::default(), children: vec![], image: Some(image) });
+                }
+            }
+            Event::Eof => return Ok(out),
+            _ => {}
+        }
+    }
+}
+
 /// The elements under the root. Elements `inline` names are runs in the text holding them at
 /// any depth (character styles), never child elements.
 fn parse(xml: &str, inline: &dyn Fn(&str) -> bool, var: &dyn Fn(&str) -> Option<char>) -> std::result::Result<Vec<Element>, String> {
@@ -1270,8 +1290,12 @@ fn import_by_tag(s: &mut Session, p: &Value, text: &str, images_only: bool) -> R
             .filter(|t| !on_frames.contains(t.as_str()) && !d.xml.style_map.iter().any(|(_, m)| m == t))
             .collect()
     };
-    let elements = parse(&text, &|n| char_styles.contains_key(n) || text_tags.contains(n), &|n| var_chars.get(n).copied())
-        .map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
+    let elements = if images_only {
+        images_anywhere(&text)
+    } else {
+        parse(&text, &|n| char_styles.contains_key(n) || text_tags.contains(n), &|n| var_chars.get(n).copied())
+    }
+    .map_err(|e| bad(ID, format!("not well-formed XML: {e}")))?;
     // XML with character-styled runs says where each style goes; XML without (written before
     // export wrote them) leaves the styles as they are.
     let styled = |n: &str| char_styles.contains_key(n);
