@@ -70,7 +70,8 @@ pub struct ExportVersion {
     pub spreads: bool,
     /// PDF: downsample and compress images.
     pub compress_images: bool,
-    /// PNG / JPEG: pixels per inch.
+    /// PNG / JPEG: pixels per inch. PDF with `compress_images`: the resolution images are
+    /// downsampled to.
     pub ppi: f64,
     /// JPEG: quality, 1–100.
     pub quality: u8,
@@ -368,6 +369,7 @@ fn pdf_params(v: &ExportVersion, pages: &[usize], title: &str) -> Value {
         "standard": v.standard,
         "spreads": v.spreads,
         "compressImages": v.compress_images,
+        "ppi": v.compress_images.then_some(v.ppi),
         "tagged": true,
         "title": title,
     })
@@ -491,6 +493,21 @@ mod tests {
         let t = version_templates();
         let v: Vec<_> = versions.iter().map(|n| t.iter().find(|x| x.name == *n).unwrap().clone()).collect();
         json!({"versions": v})
+    }
+
+    /// A PDF version that compresses images downsamples them to its `ppi`; a print version keeps
+    /// every pixel whatever its `ppi`.
+    #[test]
+    fn screen_pdf_versions_downsample_to_their_ppi() {
+        let t = version_templates();
+        let screen = t.iter().find(|v| v.name == "PDF Screen").unwrap();
+        let print = t.iter().find(|v| v.name == "PDF Bleed (no marks)").unwrap();
+        assert_eq!(pdf_params(screen, &[0], "Mag")["ppi"], json!(150.0));
+        assert_eq!(pdf_params(&ExportVersion { ppi: 96.0, ..screen.clone() }, &[0], "Mag")["ppi"], json!(96.0));
+        assert_eq!(pdf_params(print, &[0], "Mag")["ppi"], Value::Null);
+        let opts = crate::cmd::export::options(&pdf_params(screen, &[0], "Mag"), 1).unwrap();
+        assert_eq!((opts.compress_images, opts.downsample_ppi), (true, Some(150.0)));
+        assert_eq!(crate::cmd::export::options(&pdf_params(print, &[0], "Mag"), 1).unwrap().downsample_ppi, None);
     }
 
     fn paths(r: &Value) -> Vec<String> {

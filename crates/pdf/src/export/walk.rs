@@ -349,7 +349,7 @@ impl Exporter<'_> {
                     // An explicit all-on choice is `Some(&[])`, not the file's defaults: passing
                     // `None` would embed the source's default-hidden layers and skip the rewrite
                     // error that a stale choice must raise.
-                    self.graphic(s, g, it.has_pdf_layer_override().then_some(it.pdf_hidden_layers.as_slice()));
+                    self.graphic(s, g, it.has_pdf_layer_override().then_some(it.pdf_hidden_layers.as_slice()), xf);
                     s.pop();
                 }
             }
