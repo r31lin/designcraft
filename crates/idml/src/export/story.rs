@@ -328,7 +328,9 @@ impl<'a> Ex<'a> {
             }
         }
         if segs.is_empty() {
-            let f = s.char_format_at(r.start).clone();
+            // An empty paragraph: its one character is its return, so the range takes that return's
+            // format (the line's height comes from it), not the format of the text before it.
+            let f = s.char_format_of(r.start).clone();
             segs.push((r.start..r.start, f));
         }
         segs

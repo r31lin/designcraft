@@ -745,6 +745,34 @@ fn odd_page_break_ends_its_paragraph_and_keeps_its_parity() {
     assert_eq!(cs.frames[1].lines.iter().map(|l| l.para).collect::<Vec<_>>(), vec![1]);
 }
 
+/// A large line, an empty paragraph whose own return is small, then text: the empty line's height comes from
+/// its return, the one character it has.
+const EMPTY_PARAGRAPH_STORY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/Text%3aBody">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" PointSize="14"><Content>Large</Content><Br/></CharacterStyleRange>
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" PointSize="6"><Br/></CharacterStyleRange>
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>after</Content></CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+
+#[test]
+fn empty_paragraph_keeps_its_own_return_format() {
+    let d = import_idml_with(&fixture_with_story(EMPTY_PARAGRAPH_STORY), &|_| None).unwrap();
+    let story = d.stories.values().next().unwrap();
+    assert_eq!(story.text, "Large\n\nafter");
+    let mark = story.char_format_of(6).clone();
+    assert_ne!(&mark, story.char_format_of(0), "the empty paragraph's return has a format of its own");
+    // Export writes the empty paragraph with its return's format, not the line's before it.
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let again = back.stories.values().next().unwrap();
+    assert_eq!(again.text, story.text);
+    assert_eq!(again.char_format_of(6), &mark);
+    assert_eq!(again.char_format_of(0), story.char_format_of(0));
+}
+
 /// A section numbered in Kanji: page names, the folio a page-number marker draws, and a round trip.
 #[test]
 fn kanji_page_numbers() {
