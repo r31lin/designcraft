@@ -73,6 +73,10 @@ pub struct History {
     pub undo: Vec<HistoryEntry>,
     pub redo: Vec<HistoryEntry>,
     pub limit: usize,
+    /// Where the document stands in its history: +1 for every step recorded or redone, −1 for every step undone.
+    /// Unlike the length of `undo`, it keeps counting once the oldest steps drop off at `limit`, so a caller can
+    /// note it and undo exactly the steps taken since.
+    pub position: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -836,6 +840,7 @@ impl Session {
 
 fn push_undo(st: &mut DocState, e: HistoryEntry) {
     st.history.undo.push(e);
+    st.history.position += 1;
     st.history.redo.clear();
     if st.history.undo.len() > st.history.limit.max(1) {
         st.history.undo.remove(0);

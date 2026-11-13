@@ -120,7 +120,10 @@ fn inspect(s: &mut Session, _p: &Value) -> Result<Value> {
         "activeLayer": st.active_layer.0,
         "tool": s.tool_id(),
         "canUndo": !st.history.undo.is_empty(),
-        // How many steps edit.undo can take back: a caller can note it and undo back to that point.
+        // How many steps edit.undo can take back, and where the document stands in its history (+1 per step
+        // recorded or redone, −1 per step undone; it keeps counting when the oldest steps drop off at the limit):
+        // a caller notes the position and undoes back to it.
         "undoDepth": st.history.undo.len(),
+        "undoPosition": st.history.position,
     }))
 }

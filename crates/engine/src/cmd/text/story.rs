@@ -529,4 +529,33 @@ mod selection_mixed_tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(depth(&mut s), before);
     }
+
+    #[test]
+    fn undo_position_keeps_counting_past_the_history_limit() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "Text"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        s.doc_mut().unwrap().history.limit = 3;
+        let inspect = |s: &mut Session| s.execute("document.inspect", &json!({})).unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 4})).unwrap();
+        for size in [10, 11, 12] {
+            s.execute("type.char", &json!({"attrs": {"size": size}})).unwrap();
+        }
+        let mark = inspect(&mut s)["undoPosition"].as_u64().unwrap();
+        for size in [13, 14] {
+            s.execute("type.char", &json!({"attrs": {"size": size}})).unwrap();
+        }
+        let now = inspect(&mut s);
+        assert_eq!(now["undoDepth"], 3, "the history is full");
+        assert_eq!(now["undoPosition"].as_u64().unwrap(), mark + 2, "but the position still counts");
+        for _ in 0..2 {
+            s.execute("edit.undo", &json!({})).unwrap();
+        }
+        assert_eq!(inspect(&mut s)["undoPosition"].as_u64().unwrap(), mark);
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 4})).unwrap();
+        assert_eq!(s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["size"], 12.0);
+        s.execute("edit.redo", &json!({})).unwrap();
+        assert_eq!(inspect(&mut s)["undoPosition"].as_u64().unwrap(), mark + 1);
+    }
 }
