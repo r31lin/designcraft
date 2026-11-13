@@ -1394,7 +1394,10 @@ mod height_tests {
         // Cell Options › Text › Rotation 270°: the label reads upwards in one line in a column too
         // narrow for it, instead of wrapping into word pieces.
         let label = "Torhöhe ab";
-        assert!(measure(&text_cell(label, 3.0), 20.0 - 2.5).text.frames[0].lines.len() > 1, "unrotated, it would wrap");
+        // Unrotated it doesn't fit the column on one line (as in InDesign, the cell would be overset
+        // from the word that doesn't fit).
+        let flat = measure(&text_cell(label, 3.0), 20.0 - 2.5);
+        assert!(flat.text.is_overset() || flat.text.frames[0].lines.len() > 1, "unrotated, it doesn't fit one line");
         let composed = compose_table(rotated_table(label, 270.0, &[60.0, 60.0]), 300.0);
         let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
         // The rotated box: as long as the two spanned rows less the top and bottom insets.
