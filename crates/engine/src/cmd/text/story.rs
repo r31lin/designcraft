@@ -141,6 +141,7 @@ pub(super) fn selection_attrs(s: &mut Session, p: &Value) -> Result<Value> {
     out["storyOptions"] = story_options_of(&st.doc, &stories);
     if bool_or(p, "mixed", false) {
         out["paraMixed"] = json!(mixed_para_attrs(&st.doc, &targets));
+        out["charsMixed"] = json!(mixed_char_attrs(&st.doc, &targets));
     }
     Ok(out)
 }
@@ -171,6 +172,32 @@ fn mixed_para_attrs(doc: &designcraft_doc::Document, targets: &[Target]) -> Vec<
             match &first {
                 None => first = Some(v),
                 Some(f) => mixed.extend(v.into_iter().filter(|(k, x)| f.get(k) != Some(x)).map(|(k, _)| k)),
+            }
+        }
+    }
+    mixed.into_iter().collect()
+}
+
+/// The character attributes that differ across the selected text (resolved, as `chars` reports them for the
+/// selection's start): the text of every target, run by run, with its paragraph's formatting under it. The
+/// paragraph returns count only where a target holds nothing else (an empty paragraph, an empty cell).
+fn mixed_char_attrs(doc: &designcraft_doc::Document, targets: &[Target]) -> Vec<String> {
+    let mut first: Option<serde_json::Map<String, Value>> = None;
+    let mut mixed = std::collections::BTreeSet::new();
+    for t in targets {
+        let Some(story) = doc.text_story(t.story, t.cell) else { continue };
+        let only_returns = story.text.get(t.range.clone()).is_some_and(|x| x.chars().all(|c| c == '\n'));
+        for (rr, f) in story.runs() {
+            let (a, b) = (rr.start.max(t.range.start), rr.end.min(t.range.end));
+            if a >= b || (!only_returns && story.text.get(a..b).is_some_and(|x| x.chars().all(|c| c == '\n'))) {
+                continue;
+            }
+            let Some(pf) = story.paras.get(story.para_at(a)) else { continue };
+            let base = doc.styles.resolve_para(pf).1;
+            let Ok(Value::Object(v)) = serde_json::to_value(doc.styles.resolve_char(&base, f)) else { continue };
+            match &first {
+                None => first = Some(v),
+                Some(x) => mixed.extend(v.into_iter().filter(|(k, y)| x.get(k) != Some(y)).map(|(k, _)| k)),
             }
         }
     }
@@ -454,5 +481,52 @@ mod story_query_contract_tests {
         // The story still composes with every setting at its limit.
         let cs = designcraft_compose::compose_story(&s.doc().unwrap().doc, sid, &Default::default());
         assert!(!cs.frames.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod selection_mixed_tests {
+    use super::*;
+
+    fn attrs(s: &mut Session, sid: u64, anchor: usize, focus: usize) -> Value {
+        s.execute("text.select", &json!({"story": sid, "anchor": anchor, "focus": focus})).unwrap();
+        s.execute("type.selectionAttrs", &json!({"mixed": true})).unwrap()
+    }
+
+    #[test]
+    fn chars_mixed_names_the_character_attributes_that_differ() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "Large small"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 5})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"size": 20, "tracking": 25}})).unwrap();
+        // The whole text: size and tracking differ, `chars` still reports the first character.
+        let all = attrs(&mut s, sid, 0, 11);
+        let mixed: Vec<String> = serde_json::from_value(all["charsMixed"].clone()).unwrap();
+        assert!(mixed.contains(&"size".to_string()) && mixed.contains(&"tracking".to_string()), "{mixed:?}");
+        assert_eq!(all["chars"]["size"], 20.0);
+        // One run alone is uniform.
+        assert_eq!(attrs(&mut s, sid, 0, 5)["charsMixed"], json!([]));
+        assert_eq!(attrs(&mut s, sid, 6, 11)["charsMixed"], json!([]));
+        // Without `mixed`, nothing extra is reported.
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 11})).unwrap();
+        assert!(s.execute("type.selectionAttrs", &json!({})).unwrap().get("charsMixed").is_none());
+    }
+
+    #[test]
+    fn inspect_reports_the_undo_depth() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 300, 200], "content": "text", "text": "Text"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let depth = |s: &mut Session| s.execute("document.inspect", &json!({})).unwrap()["undoDepth"].as_u64().unwrap();
+        let before = depth(&mut s);
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 4})).unwrap();
+        assert_eq!(depth(&mut s), before, "a selection is no undo step");
+        s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+        assert_eq!(depth(&mut s), before + 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(depth(&mut s), before);
     }
 }

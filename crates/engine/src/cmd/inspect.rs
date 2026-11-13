@@ -120,5 +120,7 @@ fn inspect(s: &mut Session, _p: &Value) -> Result<Value> {
         "activeLayer": st.active_layer.0,
         "tool": s.tool_id(),
         "canUndo": !st.history.undo.is_empty(),
+        // How many steps edit.undo can take back: a caller can note it and undo back to that point.
+        "undoDepth": st.history.undo.len(),
     }))
 }
