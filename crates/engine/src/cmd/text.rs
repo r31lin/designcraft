@@ -196,7 +196,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(query "story.get", "Get Story", [], None, "{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits) and oversetChars (how many characters that leaves, as preflight reports them)", has_doc, |s, p| {
+        cmd!(query "story.get", "Get Story", [], None, "{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits), oversetChars (how many characters that leaves, as preflight reports them) and tooWide (the [start, end] byte ranges of lines wider than their column: text that may not break – No Break, a word that cannot be hyphenated – set past the frame edge, where InDesign would push it into the overset)", has_doc, |s, p| {
             let st = s.doc()?;
             let sid = story_of(s, p).ok_or_else(|| bad("story.get", "no story"))?;
             let mut v = st.doc.story_summary(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
@@ -208,6 +208,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 .overset_at
                 .map(|at| st.doc.stories.get(&sid).and_then(|story| story.text.get(at..)).unwrap_or("").chars().count()));
             v["lines"] = json!(cs.line_count());
+            v["tooWide"] = json!(
+                cs.frames
+                    .iter()
+                    .flat_map(|f| f.lines.iter())
+                    .filter(|l| l.end_x > l.x1 + 0.5)
+                    .map(|l| [l.range.start, l.range.end])
+                    .collect::<Vec<_>>()
+            );
             Ok(v)
         }),
         cmd!("type.fillWithPlaceholder", "Fill with Placeholder Text", ["Type"], None, "{frame?, story?}", has_text_or_frames, fill_placeholder),

@@ -485,3 +485,32 @@ mod arabic_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod composed_cell_tests {
+    use super::*;
+
+    #[test]
+    fn table_get_reports_composed_cells_overset_and_too_wide_lines() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 400, 300], "content": "text", "text": ""})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+        s.execute("table.setCell", &json!({"rows": [0, 0], "cols": [0, 0], "text": "Sistemas de control de acceso"})).unwrap();
+        s.execute("table.setColumnWidth", &json!({"cols": [0, 0], "width": 60})).unwrap();
+        let cell = |s: &mut Session| {
+            let t = s.execute("table.get", &json!({"story": sid})).unwrap();
+            t["cells"].as_array().unwrap().iter().find(|c| c["row"] == 0 && c["col"] == 0).unwrap().clone()
+        };
+        let c = cell(&mut s);
+        assert_eq!(c["overset"], false, "the row grows with its text");
+        assert_eq!(c["tooWide"], json!([]), "the text breaks into lines that fit");
+        // No Break keeps it on one line, wider than the 60 pt column
+        s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+        let c = cell(&mut s);
+        assert_eq!(c["tooWide"].as_array().map(Vec::len), Some(1), "{c}");
+    }
+}

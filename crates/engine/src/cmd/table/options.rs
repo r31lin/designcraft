@@ -70,14 +70,22 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let g = target(s, p, "table.get")?;
     let st = s.doc()?;
     let t = st.doc.story(g.story).and_then(|x| x.tables.get(&g.table)).ok_or_else(|| bad("table.get", "no table"))?;
+    // The cells as composed in the story's frames: whether their text fits, and lines wider than the cell (text that
+    // may not break, set past its edge). Null for a cell that is not composed (its table in the story's overset text).
+    let cs = s.cache.get(&st.doc, g.story, None);
+    let composed = |r: usize, c: usize| designcraft_compose::table::find_cell(&cs, g.table, r, c).map(|(_, _, pc)| pc);
     let owners = t.owners();
     let cells: Vec<Value> = (0..t.nrows())
         .flat_map(|r| (0..t.ncols()).map(move |c| (r, c)))
         .filter(|&(r, c)| owners[r * t.ncols() + c] == (r, c))
         .filter_map(|(r, c)| {
             let cell = t.cell(r, c)?;
+            let placed = composed(r, c);
+            let too_wide: Option<Vec<[usize; 2]>> = placed
+                .map(|pc| pc.text.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| l.end_x > l.x1 + 0.5).map(|l| [l.range.start, l.range.end]).collect());
             Some(json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
-                "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style}))
+                "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style,
+                "overset": placed.map(|pc| pc.overset), "tooWide": too_wide}))
         })
         .collect();
     Ok(json!({

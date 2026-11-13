@@ -515,6 +515,25 @@ mod selection_mixed_tests {
     }
 
     #[test]
+    fn story_get_reports_lines_wider_than_their_column() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r =
+            s.execute("frame.create", &json!({"rect": [100, 100, 260, 160], "content": "text", "text": "Sistemas de control de acceso"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 29})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+        let story = |s: &mut Session| s.execute("story.get", &json!({"story": sid})).unwrap();
+        assert_eq!(story(&mut s)["tooWide"], json!([]), "the title breaks into lines that fit");
+        // No Break: one line, wider than the 160 pt frame
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 29})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
+        let got = story(&mut s);
+        assert_eq!(got["lines"], 1);
+        assert_eq!(got["tooWide"], json!([[0, 29]]));
+    }
+
+    #[test]
     fn inspect_reports_the_undo_depth() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
