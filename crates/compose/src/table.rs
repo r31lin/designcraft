@@ -1182,6 +1182,31 @@ mod height_tests {
     }
 
     #[test]
+    fn the_single_line_composer_does_not_split_a_word_in_a_cell_either() {
+        // The Single-line Composer breaks greedily; it too keeps a word without a break
+        // opportunity whole in a cell, so the cell is overset there instead of growing a line per
+        // letter group (a 7 pt Russian cell grew to 94 lines that way, InDesign sets it in 19).
+        let mut cell = text_cell(
+            "ab
+1234567890123456789012345
+ab",
+            0.0,
+        );
+        let len = cell.text.len();
+        cell.text.format_paras(0..len, |f| {
+            f.para.composer = Some(designcraft_doc::Composer::SingleLine);
+            f.para.hyphenate = Some(false);
+        });
+        let mut table = single_table(cell);
+        table.columns[0].width = 30.0;
+        let composed = compose_table(table, 200.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!(placed.overset);
+        assert_eq!(placed.text.frames[0].lines.len(), 1);
+        assert_eq!(placed.text.overset_at, Some(3));
+    }
+
+    #[test]
     fn a_table_with_text_past_its_cell_edge_is_placed_and_the_story_flows_on() {
         // 40 lines wider than the cell: grown for all of them, the row (and table) would be taller
         // than the frame, and the table – with everything after it – would go overset.

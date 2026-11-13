@@ -967,9 +967,12 @@ pub fn greedy(
                 brk = Some((end, hyphen, false));
                 break;
             }
+            // Without emergency breaks (table cells) a word with no break opportunity left stays
+            // whole and runs past the measure, as in InDesign, which then oversets it.
             if x + adv - hang_r > w + available.max(0.0) + FIT_EPS
                 && i > start
                 && (last_ok.is_some() || glyphs.get(i - 1).is_none_or(|p| p.break_after != Some(false) && !p.no_break))
+                && (last_ok.is_some() || sp.emergency_breaks)
             {
                 // Overflow: break at the last opportunity, else before this glyph.
                 brk = Some(match last_ok {
