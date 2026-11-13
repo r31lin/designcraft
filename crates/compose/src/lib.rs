@@ -636,6 +636,9 @@ pub struct ComposeOptions {
     /// Where the story's anchored frames sit on their spreads; an anchored frame not listed is
     /// composed where it is stored, on no page.
     pub placed: Vec<(ItemId, Placement)>,
+    /// The story is a table cell's text: as in InDesign, a word wider than the cell does not break
+    /// between characters (the cell's text is overset from it on).
+    pub in_cell: bool,
 }
 
 /// Nesting depth past which wrap obstacles inside groups are not collected.
@@ -2460,7 +2463,8 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     let mut hyph_after = hyphenation_points(&story.text, &glyphs, pp, hyph_exceptions, &foreign_ranges(doc, story, prange.clone(), base_chars));
     suppress_hyphens(&mut hyph_after, &glyphs, suppressed_hyphens);
     let base_size = base_chars.size;
-    let spacing = spacing_for(pp, base_size, story);
+    let mut spacing = spacing_for(pp, base_size, story);
+    spacing.emergency_breaks = !opts.in_cell;
     // An empty paragraph takes its height from its paragraph mark's character format.
     let mark_chars = if glyphs.is_empty() { doc.styles.resolve_char(base_chars, story.char_format_of(prange.start)) } else { base_chars.clone() };
     let mark_leading = match mark_chars.leading {
@@ -3428,6 +3432,7 @@ fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story) -> Spacing {
             "KinsokuPushOutOnly" => 3,
             _ => 0,
         },
+        emergency_breaks: true,
     }
 }
 

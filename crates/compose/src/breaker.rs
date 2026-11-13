@@ -55,6 +55,9 @@ pub struct Spacing {
     pub korean_char_breaks: bool,
     /// 0: minimum adjustment; 1: push in; 2: push out first; 3: push out only.
     pub kinsoku_priority: u8,
+    /// A word wider than every line may break between any two characters. Off in table cells:
+    /// InDesign never breaks inside such a word, the cell's text is overset from it on.
+    pub emergency_breaks: bool,
 }
 
 impl Default for Spacing {
@@ -78,6 +81,7 @@ impl Default for Spacing {
             optical_size: None,
             korean_char_breaks: false,
             kinsoku_priority: 0,
+            emergency_breaks: true,
         }
     }
 }
@@ -529,7 +533,9 @@ pub fn knuth_plass(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &
     // lines are slivers much narrower than the measure, and a word that fits a full line goes
     // there instead of being split.
     let widest = (0..=glyphs.len().min(64)).map(width).fold(1.0, f64::max);
-    if let Some(emergency_after) = overlong_words(&items, &ig, glyphs, widest) {
+    if sp.emergency_breaks
+        && let Some(emergency_after) = overlong_words(&items, &ig, glyphs, widest)
+    {
         (items, ig) = self::items(glyphs, hyph_after, &emergency_after, sp);
     }
     for tolerance in [2.5, 12.0, f64::INFINITY] {

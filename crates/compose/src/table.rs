@@ -176,6 +176,7 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (lef
         right_page,
         page_rect: None,
     };
+    let opts = &ComposeOptions { in_cell: true, ..opts.clone() };
     let mut cs = crate::compose(doc, &cell.text, std::slice::from_ref(&spec), opts);
     // The measuring frame is deliberately tall. Recompose at the actual content height so
     // cell-local footnotes sit inside the row rather than at the measuring frame's bottom.
@@ -184,6 +185,20 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (lef
         let note_top = frame.notes.first().map_or(spec.area.y1, |n| n.rect.y0);
         spec.area.y1 = body + doc.footnote_options.space_before + (spec.area.y1 - note_top);
         cs = crate::compose(doc, &cell.text, std::slice::from_ref(&spec), opts);
+    }
+    // A line wider than the cell – text that may not break (a word that cannot be hyphenated, No
+    // Break), or an indent that leaves no room – ends the cell's text, as in InDesign: the rest is
+    // overset in the cell and doesn't grow the row. Set past the cell edge and counted, such text
+    // made rows taller than any frame, and the table went overset with the rest of its story.
+    if let Some(frame) = cs.frames.first_mut()
+        && let Some(k) = frame.lines.iter().position(|l| l.end_x > l.x1 + 0.5)
+    {
+        let at = frame.lines[k].range.start;
+        frame.lines.truncate(k);
+        frame.objects.retain(|o| o.line < k);
+        frame.tables.retain(|t| t.line < k);
+        frame.range.end = frame.lines.last().map_or(frame.range.start, |l| l.range.end);
+        cs.overset_at = Some(at);
     }
     let line_heights: Vec<f64> = cs
         .frames
@@ -1149,6 +1164,34 @@ mod height_tests {
                 assert!(!placed.overset);
             }
         }
+    }
+
+    #[test]
+    fn a_line_wider_than_the_cell_ends_its_text_without_growing_the_row() {
+        // A 30 pt column: "ab" fits, the long number has no break or hyphenation point.
+        let cell = text_cell("ab\n1234567890123456789012345\nab", 0.0);
+        let mut table = single_table(cell.clone());
+        table.columns[0].width = 30.0;
+        let composed = compose_table(table, 200.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!(placed.overset, "as in InDesign, the cell is overset from the line that doesn't fit");
+        assert_eq!(placed.text.frames[0].lines.len(), 1, "only the line before it is set");
+        let one_line = measure(&text_cell("ab", 0.0), 22.0).content_h + 8.5;
+        assert!(placed.rect.height() <= one_line + 0.01, "the row isn't grown for text past the cell edge");
+        assert_eq!(placed.text.overset_at, Some(3));
+    }
+
+    #[test]
+    fn a_table_with_text_past_its_cell_edge_is_placed_and_the_story_flows_on() {
+        // 40 lines wider than the cell: grown for all of them, the row (and table) would be taller
+        // than the frame, and the table – with everything after it – would go overset.
+        let cell = text_cell(&"1234567890123456789012345\n".repeat(40), 0.0);
+        let mut table = single_table(cell);
+        table.columns[0].width = 30.0;
+        let composed = compose_table(table, 200.0);
+        assert!(!composed.is_overset(), "the table fits its frame");
+        assert_eq!(composed.frames[0].tables.len(), 1);
+        assert!(composed.frames[0].tables[0].cell(0, 0).unwrap().overset);
     }
 
     #[test]
