@@ -261,6 +261,16 @@ pub fn specs() -> Vec<CommandSpec> {
             s.typing_format = None;
             Ok(json!({"redone": e.label}))
         }),
+        // Where the document stands in its history, without the rest of document.inspect: a caller that tries a
+        // change and undoes back to a noted position reads this after every try.
+        cmd!(query "edit.history", "Undo History", [], None, "{} → {undoPosition, undoDepth, redoDepth}", has_doc, |s, _| {
+            let st = s.doc_mut()?;
+            Ok(json!({
+                "undoPosition": st.history.position,
+                "undoDepth": st.history.undo.len(),
+                "redoDepth": st.history.redo.len(),
+            }))
+        }),
         cmd!(noundo "selection.set", "Select", [], None, "{ids: [id], add?: bool, content?: bool, anchors?: [[id, subpath, index]] (Direct Selection: the selected anchor points; their paths are selected too)}", has_doc, |s, p| {
             let mut ids = ids_param(p, "ids").unwrap_or_default();
             let add = bool_or(p, "add", false);

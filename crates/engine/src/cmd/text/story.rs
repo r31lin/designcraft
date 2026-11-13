@@ -576,5 +576,10 @@ mod selection_mixed_tests {
         assert_eq!(s.execute("type.selectionAttrs", &json!({})).unwrap()["chars"]["size"], 12.0);
         s.execute("edit.redo", &json!({})).unwrap();
         assert_eq!(inspect(&mut s)["undoPosition"].as_u64().unwrap(), mark + 1);
+        // edit.history: the same numbers without the rest of the document
+        let h = s.execute("edit.history", &json!({})).unwrap();
+        assert_eq!(h["undoPosition"].as_u64().unwrap(), mark + 1);
+        assert_eq!(h["undoDepth"], inspect(&mut s)["undoDepth"]);
+        assert_eq!(h["redoDepth"], 1);
     }
 }
