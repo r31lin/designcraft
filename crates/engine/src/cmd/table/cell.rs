@@ -507,10 +507,12 @@ mod composed_cell_tests {
         let c = cell(&mut s);
         assert_eq!(c["overset"], false, "the row grows with its text");
         assert_eq!(c["tooWide"], json!([]), "the text breaks into lines that fit");
-        // No Break keeps it on one line, wider than the 60 pt column
+        // No Break keeps it on one line, wider than the 60 pt column: as in InDesign, the cell is
+        // overset from that line on (it isn't set past the cell edge, and the row doesn't grow)
         s.execute("table.select", &json!({"rows": [0, 0], "cols": [0, 0]})).unwrap();
         s.execute("type.char", &json!({"attrs": {"noBreak": true}})).unwrap();
         let c = cell(&mut s);
-        assert_eq!(c["tooWide"].as_array().map(Vec::len), Some(1), "{c}");
+        assert_eq!(c["overset"], true, "{c}");
+        assert_eq!(c["tooWide"], json!([]), "{c}");
     }
 }
