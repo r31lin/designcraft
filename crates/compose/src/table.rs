@@ -389,7 +389,14 @@ pub(crate) fn place_table(
         let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
         let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, &mut loose);
         let gh = sum(r, ge);
-        if forced.is_none() && (y + gh + footer_h <= bottom + 0.01 || (body_placed == 0 && at_col_top && reserve == 0.0)) {
+        let fits = y + gh + footer_h <= bottom + 0.01;
+        let first_at_top = body_placed == 0 && at_col_top && reserve == 0.0;
+        // As in InDesign, a row group that doesn't fit an empty column together with the header
+        // and footer rows moves on to a later column or frame that can hold it (a picture cell
+        // spanning 36 rows of a price table went into a frame 9 pt too short, its footer past the
+        // frame edge); only when no later one can is it set here, as before.
+        let moves_on = !fits && first_at_top && later_column_fits(cols, cur, sum(0, header) + gh + footer_h);
+        if forced.is_none() && (fits || (first_at_top && !moves_on)) {
             if y + gh + footer_h > bottom + 0.01 && body_placed == 0 && at_col_top && y + gh > bottom + 0.01 {
                 // A row group taller than an empty column can never fit.
                 return false;
@@ -546,6 +553,16 @@ fn start_band_below(cur: &mut Cursor, out: &ComposedStory, pp: &ParaProps, pi: u
     cur.pending += after - pp.space_after;
     let above = Above { top: y, baseline: y, descent: 0.0, reference: cur.last_reference, aki_below: None, pending: cur.pending + pp.space_after };
     cur.band = Band { para: pi + 1, line0: out.frames[cur.fi].lines.len(), above: Some(above), tail: None };
+}
+
+/// Is there a column after the cursor's (later in its frame, or in a later frame) at least `need`
+/// tall?
+fn later_column_fits(cols: &[Vec<Rect>], cur: &Cursor, need: f64) -> bool {
+    cols.iter()
+        .enumerate()
+        .skip(cur.fi)
+        .flat_map(|(fi, list)| list.iter().skip(if fi == cur.fi { cur.col + 1 } else { 0 }))
+        .any(|c| c.height() + 0.01 >= need)
 }
 
 /// A cell's text cut to the lines that fit `clip_height`, with where the overset text begins.

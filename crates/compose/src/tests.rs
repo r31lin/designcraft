@@ -1956,6 +1956,45 @@ fn a_row_starting_in_the_next_frame_leaves_a_later_column() {
 }
 
 #[test]
+fn a_row_group_too_tall_for_the_first_frame_with_its_footer_moves_on_to_one_that_holds_it() {
+    // Header 20 + five rows held together by a merged cell (5 × 16) + footer 20 = 120 pt: too much
+    // for the 100 pt first frame, enough for a 200 pt second one. As in InDesign the table starts
+    // in the second frame, instead of filling the first with its footer row past the frame edge.
+    let compose = |second: f64| {
+        let mut d = Document::new(&NewDocument::default());
+        let lid = d.default_layer();
+        let (f1, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 300.0, 100.0), lid, "", ParaFormat::default()).unwrap();
+        let (f2, _) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 200.0, 300.0, 200.0 + second), lid, "", ParaFormat::default()).unwrap();
+        d.thread(f1, f2).unwrap();
+        let mut t = designcraft_doc::Table::new(77, 5, 2, 1, 1, 300.0);
+        for r in 0..t.nrows() {
+            for c in 0..t.ncols() {
+                t.cell_mut(r, c).unwrap().text.insert(0, &format!("R{r}C{c}"));
+            }
+        }
+        for (i, row) in t.rows.iter_mut().enumerate() {
+            row.mode = designcraft_doc::RowHeightMode::Exactly;
+            row.height = if i == 0 || i == 6 { 20.0 } else { 16.0 };
+        }
+        t.cells[2].row_span = 5; // row 1, column 0 spans rows 1–5
+        d.story_mut(sid).unwrap().insert_table(0, t);
+        d.check().unwrap();
+        compose_story(&d, sid, &ComposeOptions::default())
+    };
+    let cs = compose(200.0);
+    assert!(!cs.is_overset(), "overset at {:?}", cs.overset_at);
+    assert!(cs.frames[0].tables.is_empty(), "nothing of the table in the first frame");
+    let placed = &cs.frames[1].tables;
+    assert_eq!(placed.len(), 1);
+    assert!(placed[0].first && placed[0].last);
+    assert!(placed[0].rect.y1 <= 400.0 + 1e-6);
+    // A second frame no taller than the first can't hold it either: then it is set in the first
+    // frame, as before.
+    let cs = compose(100.0);
+    assert_eq!(cs.frames[0].tables.len(), 1);
+}
+
+#[test]
 fn table_cells_hit_test_and_place_carets() {
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 300.0, 1000.0), filled(2, 3, 0, 300.0));
     let cs = compose_story(&d, sid, &ComposeOptions::default());
