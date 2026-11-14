@@ -300,7 +300,9 @@ pub(crate) fn place_table(
             RowHeightMode::Exactly => row.height.max(0.0),
             RowHeightMode::AtLeast => {
                 let content = (0..nc).filter(|&c| is_owner(r, c) && table.cells[r * nc + c].row_span <= 1).map(|c| need(r, c)).fold(0.0, f64::max);
-                content.max(row.height)
+                let h = content.max(row.height);
+                // Row Height › Maximum: the row stops growing there (never below its minimum).
+                row.max_height.map_or(h, |m| h.min(m.max(row.height)))
             }
         })
         .collect();
@@ -314,10 +316,12 @@ pub(crate) fn place_table(
             let end = (r + cell.row_span as usize).min(nr);
             let have: f64 = heights[r..end].iter().sum();
             let n = need(r, c);
+            // The last spanned row that may still grow takes it (up to its maximum).
+            let room = |i: usize| table.rows[i].max_height.map_or(f64::INFINITY, |m| (m.max(table.rows[i].height) - heights[i]).max(0.0));
             if n > have
-                && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast)
+                && let Some(i) = (r..end).rev().find(|&i| table.rows[i].mode == RowHeightMode::AtLeast && room(i) > 0.0)
             {
-                heights[i] += n - have;
+                heights[i] += (n - have).min(room(i));
             }
         }
     }
@@ -1361,6 +1365,32 @@ ab",
         assert!((placed.rect.height() - expected).abs() < 1e-6);
         assert_eq!(placed.text.frames[0].lines.len(), 3);
         assert!(!placed.overset);
+    }
+
+    /// Row Height › Maximum: as in InDesign, an At Least row grows with its text up to its
+    /// maximum; the lines past it are overset in the cell.
+    #[test]
+    fn an_at_least_row_stops_growing_at_its_maximum_height() {
+        let cell = text_cell("gyp
+jqp
+gyp", 8.5);
+        let free = compose_table(single_table(cell.clone()), 200.0);
+        let grown = free.frames[0].tables[0].cell(0, 0).unwrap().rect.height();
+        assert!(grown > 20.0, "three lines: {grown}");
+
+        let mut table = single_table(cell.clone());
+        table.rows[0].max_height = Some(grown + 5.0);
+        let placed_h = compose_table(table, 200.0).frames[0].tables[0].cell(0, 0).unwrap().rect.height();
+        assert!((placed_h - grown).abs() < 1e-6, "a maximum above the content changes nothing");
+
+        let mut table = single_table(cell);
+        table.rows[0].max_height = Some(grown - 6.0);
+        let composed = compose_table(table, 200.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!((placed.rect.height() - (grown - 6.0)).abs() < 1e-6, "{}", placed.rect.height());
+        assert!(placed.overset);
+        assert_eq!(placed.text.frames[0].lines.len(), 2, "the third line is overset");
+        assert!(!composed.is_overset(), "the story itself fits");
     }
 
     #[test]

@@ -150,6 +150,9 @@ impl<'a> Ex<'a> {
                 .attr("SingleRowHeight", num(row.height.max(3.0)))
                 .attr("MinimumHeight", num(row.height.max(0.0)))
                 .attr("AutoGrow", bool_s(!exact));
+            if let Some(m) = row.max_height.filter(|_| !exact) {
+                re.set("MaximumHeight", num(m.max(row.height)));
+            }
             if row.start != designcraft_doc::StartParagraph::Anywhere {
                 re.set("StartRow", names::start_para_out(row.start));
             }

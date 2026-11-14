@@ -31,6 +31,10 @@ pub struct Row {
     /// Keep Options › Keep with Next Row: the row breaks to another column only with the next.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub keep_with_next: bool,
+    /// Row Height › Maximum of an At Least row: the row grows with its content up to here; text
+    /// past it is overset in its cell. None: no limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<f64>,
 }
 
 fn is_anywhere(s: &StartParagraph) -> bool {
@@ -39,7 +43,7 @@ fn is_anywhere(s: &StartParagraph) -> bool {
 
 impl Default for Row {
     fn default() -> Self {
-        Row { height: 3.0, mode: RowHeightMode::AtLeast, kind: RowKind::Body, start: StartParagraph::Anywhere, keep_with_next: false }
+        Row { height: 3.0, mode: RowHeightMode::AtLeast, kind: RowKind::Body, start: StartParagraph::Anywhere, keep_with_next: false, max_height: None }
     }
 }
 

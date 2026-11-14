@@ -106,6 +106,8 @@ impl<'r> Importer<'r> {
             let auto = re.boolean("AutoGrow").unwrap_or(true);
             t.rows[r].mode = if auto { RowHeightMode::AtLeast } else { RowHeightMode::Exactly };
             t.rows[r].height = if auto { re.num("MinimumHeight").unwrap_or(3.0) } else { re.num("SingleRowHeight").unwrap_or(12.0) };
+            // InDesign writes its 8640 pt limit for "no maximum".
+            t.rows[r].max_height = re.num("MaximumHeight").filter(|m| auto && *m < 8640.0);
             // Keep Options: InDesign writes "StartAnywhere" for a row that starts anywhere.
             t.rows[r].start = re.get("StartRow").and_then(names::start_para_in).unwrap_or_default();
             t.rows[r].keep_with_next = re.boolean("KeepWithNextRow").unwrap_or(false);
