@@ -463,6 +463,9 @@ pub struct CellStyle {
     pub first_baseline: Option<crate::item::FirstBaseline>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_baseline_min: Option<f64>,
+    /// Cell Options › Text › Text Rotation in degrees (0, 90, 180 or 270).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f64>,
     /// All four edges.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stroke: Option<crate::table::CellStroke>,
@@ -543,6 +546,9 @@ impl CellStyle {
         }
         if let Some(v) = self.first_baseline_min {
             cell.first_baseline_min = v;
+        }
+        if let Some(v) = self.rotation {
+            cell.rotation = v;
         }
         if let Some(v) = &self.stroke {
             cell.strokes = [v.clone(), v.clone(), v.clone(), v.clone()];
@@ -718,6 +724,9 @@ pub fn resolve_cell_style(cells: &[CellStyle], name: &str) -> CellStyle {
         }
         if style.first_baseline_min.is_some() {
             out.first_baseline_min = style.first_baseline_min;
+        }
+        if style.rotation.is_some() {
+            out.rotation = style.rotation;
         }
         if let Some(stroke) = &style.stroke {
             out.strokes = std::array::from_fn(|_| CellStrokeAttrs::from_stroke(stroke));

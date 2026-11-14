@@ -5164,6 +5164,24 @@ fn cell_first_baseline_comes_from_cell_styles_table_regions_and_cells_and_round_
     assert_eq!(s2.first_baseline, Some(FirstBaseline::CapHeight));
 }
 
+/// Cell Options › Text Rotation set by a cell style (InDesign writes RotationAngle on the style, not
+/// on each cell): the cells are rotated, a cell's own attribute wins, and it round-trips.
+#[test]
+fn cell_text_rotation_comes_from_the_cell_style_and_round_trips() {
+    let styles = FIRST_BASELINE_STYLES.replace(r#"Name="Cap" "#, r#"Name="Cap" RotationAngle="270" "#);
+    let story = FIRST_BASELINE_STORY.replace(r#"FirstBaselineOffset="LeadingOffset""#, r#"RotationAngle="0""#);
+    let d = import_idml(&fixture_with_table_styles(&styles, &story)).unwrap();
+    d.check().unwrap();
+    assert_eq!(d.styles.cell.iter().find(|c| c.name == "Cap").unwrap().rotation, Some(270.0));
+    let table = d.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
+    assert_eq!(table.cell(0, 0).unwrap().rotation, 270.0, "inherited through BasedOn and the body region");
+    assert_eq!(table.cell(0, 1).unwrap().rotation, 0.0, "a cell's own attribute wins");
+    let back = import_idml(&export_idml(&d)).unwrap();
+    let t2 = back.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
+    assert_eq!((t2.cell(0, 0).unwrap().rotation, t2.cell(0, 1).unwrap().rotation), (270.0, 0.0));
+    assert_eq!(back.styles.cell.iter().find(|c| c.name == "Cap").unwrap().rotation, Some(270.0));
+}
+
 /// A TOC style as InDesign writes it: `$ID/`-prefixed separator (`^y`, the right indent tab) and entry style.
 const TOC_STYLES: &str = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
 <RootParagraphStyleGroup>

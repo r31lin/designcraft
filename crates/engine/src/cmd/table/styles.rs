@@ -76,6 +76,7 @@ pub(super) fn cell_style_create(s: &mut Session, p: &Value) -> Result<Value> {
         cs.vj = Some(cell.vj);
         cs.first_baseline = Some(cell.first_baseline);
         cs.first_baseline_min = Some(cell.first_baseline_min);
+        cs.rotation = Some(cell.rotation);
         cs.stroke = Some(cell.strokes[0].clone());
         cs.paragraph_style = cell.text.paras.first().map(|p| p.style.clone());
     }

@@ -127,6 +127,7 @@ impl<'r> Importer<'r> {
             cs.vj = e.get("VerticalJustification").map(names::vj_in);
             cs.first_baseline = e.get("FirstBaselineOffset").map(names::first_baseline_in);
             cs.first_baseline_min = e.num("MinimumFirstBaselineOffset").filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 8640.0));
+            cs.rotation = e.num("RotationAngle").filter(|v| v.is_finite());
             cs.strokes = ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"].map(|side| self.cell_stroke_attrs(e, side));
             if let Some(stroke) = uniform_cell_stroke(&cs.strokes) {
                 cs.stroke = Some(stroke);

@@ -217,6 +217,9 @@ impl<'a> Ex<'a> {
             if let Some(min) = cs.first_baseline_min {
                 el.set("MinimumFirstBaselineOffset", num(min));
             }
+            if let Some(angle) = cs.rotation {
+                el.set("RotationAngle", num(angle));
+            }
             if let Some(st) = &cs.stroke {
                 for side in ["TopEdge", "LeftEdge", "BottomEdge", "RightEdge"] {
                     self.cell_stroke_attrs(&mut el, side, st);
