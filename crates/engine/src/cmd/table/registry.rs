@@ -407,6 +407,6 @@ fn table_specs() -> Vec<CommandSpec> {
             in_cell,
             |s, _| toggle_selection(s)
         ),
-        cmd!(query "table.get", "Get Table", [], None, "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → rows, columns, cells (text, spans, fill; overset: the text does not fit the cell, tooWide: [start, end] byte ranges of lines wider than the cell – both null for a cell not composed), options", in_table_or_ids, get),
+        cmd!(query "table.get", "Get Table", [], None, "{story?, table?, rows?: [a,b] | row?, cols?: [a,b] | col?} → rows, columns, cells (text, spans, fill; overset: the text does not fit the cell, tooWide: [start, end] byte ranges of lines wider than the cell, lines: its composed lines, height: its composed height – all null for a cell not composed), options", in_table_or_ids, get),
     ]
 }
