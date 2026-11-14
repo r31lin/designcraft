@@ -484,6 +484,28 @@ mod arabic_tests {
             assert_eq!(only_table(&s).options.direction, expected, "table.insert in a {direction} paragraph");
         }
     }
+    /// find.find reports matches in table cells as offsets into the cell's text: text.select takes
+    /// the same address, so the match can be selected and replaced.
+    #[test]
+    fn text_select_addresses_a_table_cells_text() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        let r = s.execute("frame.create", &json!({"rect": [0, 0, 400, 300], "content": "text", "text": ""})).unwrap();
+        s.execute("text.select", &json!({"story": r["story"], "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 2})).unwrap();
+        s.execute("table.setCell", &json!({"rows": [0, 0], "cols": [1, 1], "text": "a long word"})).unwrap();
+        let m = s.execute("find.find", &json!({"find": "long"})).unwrap()[0].clone();
+        assert_eq!((m["start"].as_u64(), m["end"].as_u64()), (Some(2), Some(6)), "{m}");
+        s.execute("text.select", &json!({"story": m["story"], "cell": m["cell"], "anchor": m["start"], "focus": m["end"]})).unwrap();
+        s.execute("text.insert", &json!({"text": "short", "raw": true})).unwrap();
+        let cell = |s: &Session| s.doc().unwrap().doc.stories.values().flat_map(|st| st.tables.values()).next().unwrap().cell(0, 1).unwrap().text.text.clone();
+        assert_eq!(cell(&s), "a short word");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(cell(&s), "a long word");
+        let no_cell = s.execute("text.select", &json!({"story": m["story"], "cell": {"table": m["cell"]["table"], "row": 5, "col": 0}, "anchor": 0, "focus": 0}));
+        assert!(no_cell.is_err(), "a cell the table doesn't have");
+    }
+
 }
 
 #[cfg(test)]
