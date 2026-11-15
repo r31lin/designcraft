@@ -74,6 +74,8 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     // may not break, set past its edge). Null for a cell that is not composed (its table in the story's overset text).
     let cs = s.cache.get(&st.doc, g.story, None);
     let composed = |r: usize, c: usize| designcraft_compose::table::find_cell(&cs, g.table, r, c).map(|(_, _, pc)| pc);
+    // The least free width beside the table in the text columns it stands in.
+    let room = cs.frames.iter().flat_map(|f| f.tables.iter()).filter(|f| f.table == g.table).map(|f| f.room).reduce(f64::min);
     let owners = t.owners();
     let cells: Vec<Value> = (0..t.nrows())
         .flat_map(|r| (0..t.ncols()).map(move |c| (r, c)))
@@ -93,6 +95,6 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({
         "story": g.story.0, "table": g.table, "anchor": st.doc.story(g.story).and_then(|x| x.table_anchor(g.table)),
         "rows": t.rows, "columns": t.columns, "headerRows": t.header_rows(), "footerRows": t.footer_rows(),
-        "cells": cells, "options": t.options, "range": g.range, "style": t.style,
+        "cells": cells, "options": t.options, "range": g.range, "style": t.style, "room": room,
     }))
 }

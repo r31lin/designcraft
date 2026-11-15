@@ -57,6 +57,9 @@ pub struct TableFrag {
     pub anchor: usize,
     pub column: u32,
     pub rect: Rect,
+    /// Free width between the fragment's right edge and its text column's (negative: the table
+    /// sticks out of the column).
+    pub room: f64,
     pub cells: Vec<PlacedCell>,
     pub strokes: Vec<StrokeSeg>,
     /// Index of the fragment's (glyph-less) line in the frame's lines.
@@ -746,6 +749,7 @@ fn emit(
         anchor,
         column: cur.col as u32,
         rect: Rect::new(x0, top, right, bottom),
+        room: col.x1 - right,
         cells,
         strokes,
         line,
