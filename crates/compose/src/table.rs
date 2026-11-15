@@ -157,6 +157,11 @@ impl CellLineExtent {
     }
 }
 
+/// How far a cell's line may run past the cell's text width before it counts as too wide.
+/// InDesign oversets "Incremento" (38.68 pt at 8 pt) in a cell with 38.27 pt for text, so the
+/// tolerance is far below half a point.
+const CELL_FIT_EPS: f64 = 0.01;
+
 /// Compose a cell story at width `w` (content space, top-left at the origin); `w` runs along
 /// the text's lines, so it is the cell's height for text turned by 90° or 270°.
 fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (left_page, right_page): (bool, bool)) -> CellLayout {
@@ -191,7 +196,7 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (lef
     // overset in the cell and doesn't grow the row. Set past the cell edge and counted, such text
     // made rows taller than any frame, and the table went overset with the rest of its story.
     if let Some(frame) = cs.frames.first_mut()
-        && let Some(k) = frame.lines.iter().position(|l| l.end_x > l.x1 + 0.5)
+        && let Some(k) = frame.lines.iter().position(|l| l.end_x > l.x1 + CELL_FIT_EPS)
     {
         let at = frame.lines[k].range.start;
         frame.lines.truncate(k);
