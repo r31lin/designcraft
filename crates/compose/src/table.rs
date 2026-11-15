@@ -402,7 +402,11 @@ pub(crate) fn place_table(
         // A row its start option has just moved needs no further move.
         forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| started != Some(r)));
         let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
-        let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, &mut loose);
+        // Rows already stand in this column: a kept run that a later column or frame can hold moves
+        // on whole (measured in InDesign: 36 kept rows, 641 pt, left 353 pt of a 474 pt frame empty
+        // and went to the next, 692 pt). A run that starts the column keeps filling it, as before.
+        let fits_later = |h: f64| (body_placed > 0 || !at_col_top) && later_column_fits(cols, cur, sum(0, header) + h + footer_h);
+        let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, &mut loose, fits_later);
         let gh = sum(r, ge);
         let fits = y + gh + footer_h + half_bottom <= bottom + 0.01;
         let first_at_top = body_placed == 0 && at_col_top && reserve == 0.0;
@@ -530,9 +534,12 @@ fn row_start(start: StartParagraph, at_top: bool, cur: &Cursor, frames: &[FrameS
 /// fit `room` (an empty column's), else those its merged cells hold together (`held`). Rows of a
 /// kept run that can't fit then all break as if not kept (up to `loose`), as in InDesign: the
 /// run fills the column rather than moving its later rows on.
-fn next_group(heights: &[f64], r: usize, (kept, held): (usize, usize), room: f64, loose: &mut usize) -> usize {
+/// `fits_later`: whether the run, too tall for this column, should wait for a later one.
+fn next_group(heights: &[f64], r: usize, (kept, held): (usize, usize), room: f64, loose: &mut usize, fits_later: impl Fn(f64) -> bool) -> usize {
     let (kept, held) = (kept.max(r + 1), held.max(r + 1));
-    if r >= *loose && heights[r..kept].iter().sum::<f64>() <= room + 0.01 {
+    let run = heights[r..kept].iter().sum::<f64>();
+    // A kept run too tall for this column stays together if the caller says a later one holds it.
+    if r >= *loose && (run <= room + 0.01 || fits_later(run)) {
         return kept;
     }
     *loose = (*loose).max(kept);

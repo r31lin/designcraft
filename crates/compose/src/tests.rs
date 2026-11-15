@@ -9109,3 +9109,15 @@ fn stacked_tables_keep_paragraph_space_and_half_their_outer_rules_apart() {
     assert!((a.rect.y0 - 0.5).abs() < 1e-6, "{}", a.rect.y0);
     assert!((b.rect.y0 - a.rect.y1 - (1.0 + 5.0 + 4.0 + 0.5 + 0.5)).abs() < 1e-6, "{} below {}", b.rect.y0, a.rect.y1);
 }
+
+#[test]
+fn a_kept_run_below_other_rows_moves_on_to_a_frame_that_holds_it() {
+    // Measured in InDesign: rows already stand in the frame, the kept run after them is taller
+    // than the whole frame but fits the next one – it moves on whole and leaves the rest empty.
+    let (a, b) = rows_per_frame(|_| {});
+    let split = *b.first().unwrap();
+    assert!(split > 3 && split < 8, "the plain table breaks inside rows 4–7: {a:?} {b:?}");
+    let (a2, b2) = rows_per_frame(|t| (3..9).for_each(|r| t.rows[r].keep_with_next = true));
+    assert_eq!(a2, vec![1, 2], "{b2:?}");
+    assert_eq!(b2, (3..10).collect::<Vec<_>>());
+}
