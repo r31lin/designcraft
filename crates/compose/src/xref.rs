@@ -72,6 +72,11 @@ impl XrefIndex {
         XrefIndex { pages }
     }
 
+    /// The page name of every anchor, by anchor id.
+    pub fn page_names(&self) -> HashMap<u64, String> {
+        self.pages.iter().map(|(a, p)| (*a, p.1.clone())).collect()
+    }
+
     /// Page name of an anchor.
     pub fn page(&self, anchor: u64) -> Option<&str> {
         self.pages.get(&anchor).map(|p| p.1.as_str())

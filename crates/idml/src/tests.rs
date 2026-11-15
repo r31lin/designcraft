@@ -5600,3 +5600,24 @@ fn links_cross_references_and_destinations_in_table_cells() {
         assert_eq!(designcraft_compose::xref::xref_text(&back, x, Some(&index)), "1");
     }
 }
+
+/// A cross-reference's page number is written from the page its destination is on now (the
+/// caller's composition); without that, the page last shown is kept.
+#[test]
+fn export_writes_the_current_page_of_a_cross_reference() {
+    let mut d = Document::new(&NewDocument::default());
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Target
+See 
+", ParaFormat::default()).unwrap();
+    d.xref_formats.push(designcraft_doc::XrefFormat { name: "Page".into(), definition: "<pageNum />".into() });
+    let st = d.story_mut(sid).unwrap();
+    let target = st.insert_anchor(0, "Target");
+    let at = st.len() - 1;
+    st.insert_xref(at, designcraft_doc::CrossRef { target, format: "Page".into(), text: None, page: Some("3".into()) });
+    let stale = zip_text(&export_idml(&d), "Stories/");
+    assert!(stale.contains(r#"ResultText="3""#), "the page last shown: {stale}");
+    let opts = ExportOptions { xref_pages: [(target, "150".to_string())].into(), ..Default::default() };
+    let live = zip_text(&export_idml_with(&d, &opts), "Stories/");
+    assert!(live.contains(r#"ResultText="150""#) && !live.contains(r#"ResultText="3""#), "{live}");
+}

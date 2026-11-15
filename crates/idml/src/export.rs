@@ -45,11 +45,16 @@ pub struct ExportOptions {
     /// Embed image data in the package (`<Contents>`). When false, images with a known link path
     /// are written as links only.
     pub embed_images: bool,
+    /// The page each cross-reference destination (text anchor) is on in the current layout, by
+    /// anchor id. A cross-reference's page number is written from it; without an entry the page
+    /// last shown is kept. The caller fills it from its composition (pages added or text reflowed
+    /// since the file was read move the destinations).
+    pub xref_pages: std::collections::HashMap<u64, String>,
 }
 
 impl Default for ExportOptions {
     fn default() -> Self {
-        ExportOptions { embed_images: true }
+        ExportOptions { embed_images: true, xref_pages: Default::default() }
     }
 }
 

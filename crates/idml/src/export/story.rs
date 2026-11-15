@@ -344,7 +344,7 @@ impl<'a> Ex<'a> {
             Some(t) => t.clone(),
             None => self.d.generated_xref_text(x.target, &x.format).unwrap_or_else(|| "??".into()),
         };
-        let page = x.page.clone().unwrap_or_else(|| "?".into());
+        let page = self.opts.xref_pages.get(&x.target).cloned().or_else(|| x.page.clone()).unwrap_or_else(|| "?".into());
         for (n, part) in t.split(designcraft_doc::xref::PAGE_NUM_BLOCK).enumerate() {
             if n > 0 {
                 c.push(

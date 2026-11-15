@@ -237,7 +237,7 @@ fn one_file_placed_several_times_imports_as_one_asset() {
     // Exported linked or embedded, the round trip keeps the two assets and each placement's crop
     // and transform.
     for embed_images in [false, true] {
-        let out = export_idml_with(&d, &ExportOptions { embed_images });
+        let out = export_idml_with(&d, &ExportOptions { embed_images, ..Default::default() });
         let back = import_idml_with(&out, &reader).unwrap();
         assert_eq!(back.assets.len(), 2, "embed_images: {embed_images}");
         let q = placements(&back);
@@ -310,7 +310,7 @@ fn a_pdf_placement_reads_its_page_number() {
     // Exported (linked or embedded), every placement writes its page and crop, page 1 included,
     // and both survive the round trip.
     for embed_images in [false, true] {
-        let out = export_idml_with(&d, &ExportOptions { embed_images });
+        let out = export_idml_with(&d, &ExportOptions { embed_images, ..Default::default() });
         let spreads = super::zip_text(&out, "Spreads/");
         assert_eq!(spreads.matches(r#"PDFCrop="CropMedia""#).count(), 3, "{spreads}");
         assert!(spreads.contains(r#"PageNumber="1""#) && spreads.contains(r#"PageNumber="2""#), "{spreads}");
