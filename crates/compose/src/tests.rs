@@ -1823,7 +1823,8 @@ fn a_table_starts_at_the_baseline_of_the_line_above() {
     let ft = &cs.frames[0];
     let intro = ft.lines.iter().find(|l| l.para == 0).unwrap();
     assert!(intro.descent > 0.0);
-    assert!((ft.tables[0].rect.y0 - (intro.baseline + 3.0)).abs() < 1e-6, "{} vs {}", ft.tables[0].rect.y0, intro.baseline);
+    // Half the table's 1 pt top rule lies above its edge.
+    assert!((ft.tables[0].rect.y0 - (intro.baseline + 3.0 + 0.5)).abs() < 1e-6, "{} vs {}", ft.tables[0].rect.y0, intro.baseline);
 }
 
 #[test]
@@ -1857,7 +1858,8 @@ fn table_rows_break_across_frames_with_header_repeat() {
     assert_eq!(body, (1..10).collect::<Vec<_>>());
     assert!(!a[0].cell(0, 0).unwrap().repeated);
     assert!(b[0].cell(0, 0).unwrap().repeated);
-    assert!((b[0].rect.y0 - 200.0).abs() < 1e-6, "{}", b[0].rect.y0);
+    // Half the 1 pt top rule lies above the fragment's edge.
+    assert!((b[0].rect.y0 - 200.5).abs() < 1e-6, "{}", b[0].rect.y0);
     assert!(a[0].rect.y1 <= 150.0 + 1e-6);
     assert!(a[0].first && !a[0].last && b[0].last);
     // Without header repeat the second fragment starts with a body row.
@@ -9006,7 +9008,8 @@ fn a_spanning_table_spaces_and_column_starts_as_spanning_text() {
     let intro = ft.lines.iter().find(|l| l.para == 0).unwrap();
     let tf = &ft.tables[0];
     // Space before the span adds to the intro's space after (below its descenders).
-    assert!((tf.rect.y0 - (intro.baseline + intro.descent + 3.0 + 6.0)).abs() < 1e-6, "{} after {}", tf.rect.y0, intro.baseline);
+    // Half the table's 1 pt top rule lies above its edge.
+    assert!((tf.rect.y0 - (intro.baseline + intro.descent + 3.0 + 6.0 + 0.5)).abs() < 1e-6, "{} after {}", tf.rect.y0, intro.baseline);
     // The larger of the space before and the span space before, as for spanning text.
     let below = |d: &Document| {
         let cs = compose_story(d, sid, &ComposeOptions::default());
@@ -9014,7 +9017,7 @@ fn a_spanning_table_spaces_and_column_starts_as_spanning_text() {
         ft.tables[0].rect.y0 - ft.lines.iter().find(|l| l.para == 0).map(|l| l.baseline + l.descent).unwrap()
     };
     d.story_mut(sid).unwrap().paras[tp].para.space_before = Some(8.0);
-    assert!((below(&d) - (3.0 + 8.0)).abs() < 1e-6, "{}", below(&d));
+    assert!((below(&d) - (3.0 + 8.0 + 0.5)).abs() < 1e-6, "{}", below(&d));
     d.story_mut(sid).unwrap().paras[tp].para.space_before = None;
     // Both columns below start the larger space after (10 pt) under the table, on one baseline.
     let firsts: Vec<f64> = (0..2).map(|c| ft.lines.iter().find(|l| l.para > tp && l.column == c).unwrap().baseline).collect();
@@ -9073,5 +9076,36 @@ fn a_spanning_table_right_below_another_keeps_its_space_before() {
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let ft = &cs.frames[0];
     let (a, b) = (&ft.tables[0], &ft.tables[1]);
-    assert!((b.rect.y0 - a.rect.y1 - 8.0).abs() < 1e-6, "{} below {}", b.rect.y0, a.rect.y1);
+    // Plus half of each table's 1 pt outer rule.
+    assert!((b.rect.y0 - a.rect.y1 - 8.0 - 1.0).abs() < 1e-6, "{} below {}", b.rect.y0, a.rect.y1);
+}
+
+#[test]
+fn stacked_tables_keep_paragraph_space_and_half_their_outer_rules_apart() {
+    // Measured in InDesign (three tables stacked in one frame, 0.5 pt outer rules, table space
+    // before 4 pt and after -4 pt): the gap is the space after the paragraph above, the table
+    // paragraph's own space before, the table's space before and half of each outer rule; the
+    // negative space after counts as none.
+    let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 400.0, 1000.0), ParaAttrs::default());
+    let st = d.story_mut(sid).unwrap();
+    let table = |id: u64| {
+        let mut t = filled(1, 1, 0, 380.0);
+        t.options.space_before = 4.0;
+        t.options.space_after = -4.0;
+        t.id = id;
+        t
+    };
+    st.insert_table(0, table(77));
+    let after = st.para_ranges()[(0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap()].end + 1;
+    st.insert_table(after, table(78));
+    let tables: Vec<usize> = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).collect();
+    st.paras[tables[0]].para.space_after = Some(1.0);
+    st.paras[tables[1]].para.space_before = Some(5.0);
+    d.check().unwrap();
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    let ft = &cs.frames[0];
+    let (a, b) = (&ft.tables[0], &ft.tables[1]);
+    // At the top of the frame only half the top rule is above the table.
+    assert!((a.rect.y0 - 0.5).abs() < 1e-6, "{}", a.rect.y0);
+    assert!((b.rect.y0 - a.rect.y1 - (1.0 + 5.0 + 4.0 + 0.5 + 0.5)).abs() < 1e-6, "{} below {}", b.rect.y0, a.rect.y1);
 }

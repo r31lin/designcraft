@@ -354,11 +354,17 @@ pub(crate) fn place_table(
     let sum = |a: usize, b: usize| heights[a..b].iter().sum::<f64>();
     let footer_h = sum(body_end, nr);
     let o = &table.options;
+    // As in InDesign, the outer rules straddle the table's edge: half the heaviest top stroke of
+    // the first row lies above the table and half the heaviest bottom stroke of the last row
+    // below it, and both take room in the column.
+    let (half_top, half_bottom) = (outer_half_stroke(table, &owners, 0, 0), outer_half_stroke(table, &owners, nr - 1, 2));
     let mut y = match cur.last_baseline {
         // As in InDesign, the table starts at the line above's baseline (its descenders hang
-        // into the space before the table), not below them.
-        Some(b) => b + cur.pending + o.space_before,
-        None => col.y0,
+        // into the space before the table), not below them: after the space after the paragraph
+        // above, its own paragraph's space before and the table's space before (a negative one
+        // counts as none). A spanning table's paragraph space is added where it goes below the band.
+        Some(b) => b + cur.pending + if spans_in(cur) { 0.0 } else { pp.space_before } + o.space_before.max(0.0) + half_top,
+        None => col.y0 + half_top,
     };
     let mut frag_rows: Vec<(usize, f64, bool)> = Vec::new(); // (row, y, repeated)
     let mut first_frag = true;
@@ -387,13 +393,13 @@ pub(crate) fn place_table(
             break;
         }
         let bottom = col.y1 - reserve;
-        let at_col_top = cur.last_baseline.is_none() && (top - col.y0).abs() < 1e-6;
+        let at_col_top = cur.last_baseline.is_none() && (top - col.y0 - half_top).abs() < 1e-6;
         // A row its start option has just moved needs no further move.
         forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| started != Some(r)));
         let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
         let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, &mut loose);
         let gh = sum(r, ge);
-        let fits = y + gh + footer_h <= bottom + 0.01;
+        let fits = y + gh + footer_h + half_bottom <= bottom + 0.01;
         let first_at_top = body_placed == 0 && at_col_top && reserve == 0.0;
         // As in InDesign, a row group that doesn't fit an empty column together with the header
         // and footer rows moves on to a later column or frame that can hold it (a picture cell
@@ -401,7 +407,7 @@ pub(crate) fn place_table(
         // frame edge); only when no later one can is it set here, as before.
         let moves_on = !fits && first_at_top && later_column_fits(cols, cur, sum(0, header) + gh + footer_h);
         if forced.is_none() && (fits || (first_at_top && !moves_on)) {
-            if y + gh + footer_h > bottom + 0.01 && body_placed == 0 && at_col_top && y + gh > bottom + 0.01 {
+            if y + gh + footer_h > bottom + 0.01 && body_placed == 0 && at_col_top && y - half_top + gh > bottom + 0.01 {
                 // A row group taller than an empty column can never fit.
                 return false;
             }
@@ -432,7 +438,7 @@ pub(crate) fn place_table(
         }
         col = col_rect(cur);
         reserve = column_reserve(notes, cur, col);
-        y = col.y0;
+        y = col.y0 + half_top;
         top = y;
         frag_rows.clear();
         body_placed = 0;
@@ -445,13 +451,26 @@ pub(crate) fn place_table(
     }
     place_rows(body_end..nr, &mut y, false, &mut frag_rows);
     emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, &layouts, &owners, cur, col, out);
-    cur.last_baseline = Some(y);
+    cur.last_baseline = Some(y + half_bottom);
     cur.last_descent = 0.0;
-    cur.pending = o.space_after;
+    // As in InDesign, a negative space after doesn't pull the text below up into the table.
+    cur.pending = o.space_after.max(0.0);
     if spans_in(cur) {
-        start_band_below(cur, out, pp, pi, y);
+        start_band_below(cur, out, pp, pi, y + half_bottom);
     }
     true
+}
+
+/// Half the heaviest stroke on the table's outer edge along row `r` (`side`: 0 top, 2 bottom).
+fn outer_half_stroke(table: &Table, owners: &[(usize, usize)], r: usize, side: usize) -> f64 {
+    let nc = table.ncols();
+    (0..nc)
+        .map(|c| owners[r * nc + c])
+        .flat_map(|owner| cell_side_strokes(table, owners, owner, side))
+        .filter(|s| s.neighbor.is_none())
+        .map(|s| s.stroke.weight)
+        .fold(0.0, f64::max)
+        / 2.0
 }
 
 /// Compose owner cells into `layouts`: without row `heights`, those whose text runs across their
