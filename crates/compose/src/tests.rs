@@ -9121,3 +9121,30 @@ fn a_kept_run_below_other_rows_moves_on_to_a_frame_that_holds_it() {
     assert_eq!(a2, vec![1, 2], "{b2:?}");
     assert_eq!(b2, (3..10).collect::<Vec<_>>());
 }
+
+/// Measured in InDesign (6, 8 and 10 pt): a line takes a cross-reference's page number only with
+/// room for one more figure; the same words as plain text need none. The number is set as it is.
+#[test]
+fn a_cross_reference_page_number_reserves_one_more_figure_when_lines_break() {
+    let compose = |xref: bool, width: f64| {
+        let (mut d, sid, _) = doc_with("See page 132", Rect::new(36.0, 36.0, 36.0 + width, 400.0), ParaAttrs::default());
+        if xref {
+            let at = d.story(sid).unwrap().text.find("132").unwrap();
+            let st = d.story_mut(sid).unwrap();
+            st.delete(at..at + 3);
+            st.insert_xref(at, designcraft_doc::CrossRef { text: Some("<pageNum />".into()), page: Some("132".into()), ..Default::default() });
+        }
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.frames[0].lines.len(), cs.frames[0].lines[0].end_x - cs.frames[0].lines[0].x0)
+    };
+    let (lines, natural) = compose(false, 400.0);
+    assert_eq!(lines, 1);
+    let (xref_lines, xref_natural) = compose(true, 400.0);
+    assert_eq!(xref_lines, 1);
+    assert!((xref_natural - natural).abs() < 0.01, "the reference is set like the plain number: {xref_natural} vs {natural}");
+    // A frame with a point to spare holds the plain text on one line, the reference not.
+    assert_eq!(compose(false, natural + 1.0).0, 1);
+    assert_eq!(compose(true, natural + 1.0).0, 2);
+    // With room for one more figure (under 0.7 em here) it stays on one line.
+    assert_eq!(compose(true, natural + 9.0).0, 1);
+}

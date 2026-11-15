@@ -57,6 +57,10 @@ pub struct Glyph {
     pub space: f64,
     /// Resolved CJK boundary constraint, independent of glyph outlines.
     pub break_after: Option<bool>,
+    /// Width the line breaker counts for this glyph beyond its advance; the glyph is set at its
+    /// advance. A cross-reference's page number reserves one more figure (see the
+    /// cross-reference case where the story's glyphs are shaped).
+    pub fit_extra: f64,
     pub cjk_hang: f64,
     pub moji: crate::mojikumi::Metrics,
     pub ideographic_space_elastic: bool,
@@ -956,7 +960,17 @@ fn shape_run_raw(
                     out.push(g);
                 }
                 designcraft_doc::XREF_MARK => match sub.xrefs.get(&i).filter(|t| !t.is_empty()) {
-                    Some(t) => shape_segment(db, text, i..i + c.len_utf8(), Some(t), p, &primary, auto_leading, styles, out, sub.upright()),
+                    Some(t) => {
+                        shape_segment(db, text, i..i + c.len_utf8(), Some(t), p, &primary, auto_leading, styles, out, sub.upright());
+                        // Measured in InDesign at 6, 8 and 10 pt: a line holds a cross-reference's
+                        // page number only with room for one more figure (0.55 em in a face whose
+                        // figures are 0.556 em wide); the same words as plain text need none. So a
+                        // reference ending in a figure reserves that figure's width again when
+                        // lines are broken, and is set as it is.
+                        if let Some(g) = out.last_mut().filter(|g| g.rendered_char.is_ascii_digit()) {
+                            g.fit_extra = g.adv;
+                        }
+                    }
                     None => {
                         let mut g = control_glyph(&primary, p, auto_leading, styles.at(i), i, c);
                         g.adv = 0.0;
@@ -1132,6 +1146,7 @@ fn control_glyph(face: &Arc<FontFace>, p: &CharProps, auto_leading: TypeEnv, sty
         tcy_offset: [p.tate_chu_yoko_x_offset, p.tate_chu_yoko_y_offset],
         space: face.advance(face.glyph_for(' ')) * k * p.h_scale,
         break_after: None,
+        fit_extra: 0.0,
         cjk_hang: 0.0,
         moji: crate::mojikumi::Metrics { explicit_before: p.leading_aki.is_some(), explicit_after: p.trailing_aki.is_some(), ..Default::default() },
         ideographic_space_elastic: false,
@@ -1339,6 +1354,7 @@ fn shape_segment(
             tcy_offset: [p.tate_chu_yoko_x_offset, p.tate_chu_yoko_y_offset],
             space,
             break_after: None,
+            fit_extra: 0.0,
             cjk_hang: 0.0,
             moji: crate::mojikumi::Metrics {
                 body,

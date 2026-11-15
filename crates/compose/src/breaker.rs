@@ -470,7 +470,7 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
             continue;
         }
         let (st, sh) = sp.box_elastic(g);
-        let mut bx = Item::boxed(g.adv, st, sh);
+        let mut bx = Item::boxed(g.adv + g.fit_extra, st, sh);
         bx.hang = hang_left(g, sp) - g.moji.start;
         bx.start_elastic = crate::mojikumi::start_elastic(g, sp.justify, sp.kinsoku_priority != 3);
         it.push(bx);
@@ -965,7 +965,7 @@ pub fn greedy(
                 continue;
             }
             let hang_r = right_hang(g, sp);
-            let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv };
+            let adv = if g.ch == '\t' { tab(line, x, i) } else { g.adv + g.fit_extra };
             let end_shrink = crate::mojikumi::end_elastic(g, sp.justify, sp.kinsoku_priority != 3)[1];
             let available = shrink + sp.box_elastic(g).1.iter().sum::<f64>() + end_shrink;
             if sp.kinsoku_priority == 2
