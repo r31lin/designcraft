@@ -258,6 +258,12 @@ const INF: f64 = 10000.0;
 /// hair too wide.
 const FIT_EPS: f64 = 0.01;
 
+/// A no-break space after a dash or slash holds the next word to it: as in InDesign, the line
+/// doesn't break between them ("Precio / toma" with no-break spaces around the slash stays whole).
+fn glued(next: &Glyph) -> bool {
+    matches!(next.ch, crate::shape::NBSP | '\u{202F}' | '\u{2007}')
+}
+
 /// Penalty for an emergency break inside a word wider than the measure: high, so a paragraph
 /// takes no more of them than it must, but below [`INF`] so they are legal.
 const EMERGENCY_PENALTY: f64 = 5000.0;
@@ -476,7 +482,9 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
                 p.hang = right_hang(g, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, sp.kinsoku_priority != 3);
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
-            } else if matches!(g.ch, '\u{2013}' | '\u{2014}' | '/') || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp)) {
+            } else if (matches!(g.ch, '\u{2013}' | '\u{2014}' | '/') && !glued(&glyphs[i + 1]))
+                || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
+            {
                 let mut p = Item::penalty(0.0, 0.0, false);
                 p.hang = right_hang(g, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, sp.kinsoku_priority != 3);
@@ -996,7 +1004,7 @@ pub fn greedy(
                             last_ok = Some((i + 1, true));
                         }
                     }
-                } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
+                } else if (matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/') && !glued(&glyphs[i + 1]))
                     || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
                 {
                     last_ok = Some((i + 1, false));
