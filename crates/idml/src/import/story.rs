@@ -40,9 +40,20 @@ impl<'r> Importer<'r> {
             // A cell's or a footnote's story is built under the `StoryId(0)` placeholder, so a
             // range recorded against it names no story of the document (noted in review).
             if id.0 == 0 {
-                self.nested_link_srcs.insert(me);
+                self.nested_link_srcs.insert(me.clone());
+                self.nested_pending.push((me, Vec::new(), start, end));
             } else {
                 self.link_text_srcs.insert(me, (id, start, end));
+            }
+        }
+        // This story's tables have been read: the sources in their cells now have a story.
+        if id.0 != 0 {
+            for (me, mut cells, start, end) in std::mem::take(&mut self.nested_pending) {
+                if cells.is_empty() {
+                    continue;
+                }
+                cells.reverse();
+                self.link_cell_srcs.insert(me, (id, cells, start, end));
             }
         }
         let mut chars: Vec<CharRun> = runs.into_iter().filter(|r| r.len > 0).collect();
@@ -239,7 +250,10 @@ impl<'r> Importer<'r> {
                             }
                         }
                         craft_idml::model::ContainerKind::Footnote => {
+                            // A source in footnote text has no cell to be found by: left to the warning.
+                            let pending = self.nested_pending.len();
                             let mut note = self.story(StoryId(0), &container_el);
+                            self.nested_pending.truncate(pending);
                             let sep = self.footnote_options.separator.clone();
                             if !sep.is_empty() && note.text.starts_with(&sep) {
                                 note.delete(0..sep.len());

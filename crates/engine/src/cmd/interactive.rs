@@ -51,6 +51,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     let frame = st.doc.story(story).and_then(|x| x.frames.first().copied());
                     designcraft_doc::Selection::text(designcraft_doc::TextSel { story, anchor: start, focus: end, frame, cell: None })
                 }
+                // The text of the cell itself; a cell of a table inside a cell has no selection of its own.
+                HyperlinkSource::CellText { story, cells, start, end } => {
+                    let frame = st.doc.story(story).and_then(|x| x.frames.first().copied());
+                    match cells.as_slice() {
+                        [cell] => designcraft_doc::Selection::text(designcraft_doc::TextSel { story, anchor: start, focus: end, frame, cell: Some(*cell) }),
+                        _ => return Err(bad("hyperlink.goToSource", "the hyperlink's text is in a table inside a table cell, which cannot be selected")),
+                    }
+                }
             };
             st.bump_revision();
             Ok(Value::Null)

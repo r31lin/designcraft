@@ -167,6 +167,9 @@ pub(super) fn duplicate_layer(s: &mut Session, p: &Value) -> Result<Value> {
                 let source = match &h.source {
                     HyperlinkSource::Item { id } => HyperlinkSource::Item { id: *ids.get(id)? },
                     HyperlinkSource::Text { story, start, end } => HyperlinkSource::Text { story: *stories.get(story)?, start: *start, end: *end },
+                    HyperlinkSource::CellText { story, cells, start, end } => {
+                        HyperlinkSource::CellText { story: *stories.get(story)?, cells: cells.clone(), start: *start, end: *end }
+                    }
                 };
                 Some((h, source))
             })

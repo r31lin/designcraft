@@ -221,6 +221,12 @@ struct Importer<'r> {
     /// not there. They are kept apart so the report can say which links were dropped and why,
     /// rather than claiming their source was not a run of text (noted in review).
     nested_link_srcs: std::collections::HashSet<String>,
+    /// Hyperlink sources in cell text whose story is still being read: (Self, the cells from the
+    /// innermost outwards, byte range in the cell's text). Each table adds its cell as it reads
+    /// it; the story holding the outermost table takes them over.
+    nested_pending: Vec<(String, Vec<designcraft_doc::CellAddr>, usize, usize)>,
+    /// `HyperlinkTextSource` Self in a table cell → (story, cells from the story's table inwards, byte range).
+    link_cell_srcs: HashMap<String, (StoryId, Vec<designcraft_doc::CellAddr>, usize, usize)>,
     nested_anchors: std::collections::HashSet<String>,
     /// A destination element's Self → where it points, as far as its own element says.
     link_dests: HashMap<String, PendingDest>,
@@ -312,6 +318,8 @@ impl<'r> Importer<'r> {
             link_item_srcs: HashMap::new(),
             link_text_srcs: HashMap::new(),
             nested_link_srcs: std::collections::HashSet::new(),
+            nested_pending: Vec::new(),
+            link_cell_srcs: HashMap::new(),
             nested_anchors: std::collections::HashSet::new(),
             link_dests: HashMap::new(),
             other_dests: HashMap::new(),
@@ -747,9 +755,11 @@ impl<'r> Importer<'r> {
                 S::Item { id }
             } else if let Some(&(story, start, end)) = self.link_text_srcs.get(&src) {
                 S::Text { story, start, end }
+            } else if let Some((story, cells, start, end)) = self.link_cell_srcs.get(&src).cloned() {
+                S::CellText { story, cells, start, end }
             } else if self.nested_link_srcs.contains(&src) {
                 self.warnings.push(format!(
-                    "hyperlink {label}: its source is text in a table cell or a footnote, which this importer cannot link yet, so the link was dropped"
+                    "hyperlink {label}: its source is text in a footnote, which this importer cannot link yet, so the link was dropped"
                 ));
                 continue;
             } else {

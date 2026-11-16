@@ -334,7 +334,7 @@ fn rasterize_where_with_links(
         let linked = keep_links
             && d.hyperlinks.iter().any(|link| match &link.source {
                 designcraft_doc::HyperlinkSource::Item { id: source } => d.top_level_of(*source) == Some(id),
-                designcraft_doc::HyperlinkSource::Text { story, .. } => {
+                designcraft_doc::HyperlinkSource::Text { story, .. } | designcraft_doc::HyperlinkSource::CellText { story, .. } => {
                     d.story(*story).is_some_and(|st| st.frames.iter().any(|frame| d.top_level_of(*frame) == Some(id)))
                 }
             });

@@ -999,6 +999,11 @@ pub struct Document {
 pub enum HyperlinkSource {
     Item { id: ItemId },
     Text { story: StoryId, start: usize, end: usize },
+    /// A run of text in a table cell of `story`. `cells` leads from the story's table to the
+    /// cell (more than one entry for a table inside a cell); `start..end` are bytes of that
+    /// cell's text. Read from IDML and linked in exported PDFs; editing the cell's text does not
+    /// move the range yet.
+    CellText { story: StoryId, cells: Vec<selection::CellAddr>, start: usize, end: usize },
 }
 
 /// Where a hyperlink goes.

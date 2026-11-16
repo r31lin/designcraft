@@ -25,32 +25,184 @@ pub(crate) fn sheet_of_page(doc: &Document, sheets: &[Sheet], abs: usize) -> Opt
     sheets.iter().position(|s| s.spread == si && s.trim.x0 <= page.center().x && page.center().x <= s.trim.x1)
 }
 
+/// The rectangles of the lines of `frame` (a story's or a cell's composed text) that show bytes
+/// `start..end`, mapped by `m`.
+fn line_rects(lines: &[designcraft_compose::Line], start: usize, end: usize, m: Affine, out: &mut Vec<Rect>) {
+    for l in lines {
+        if l.range.end <= start || l.range.start >= end {
+            continue;
+        }
+        let gs: Vec<_> = l.glyphs.iter().filter(|g| g.len > 0 && g.byte >= start && g.byte < end).collect();
+        let (Some(a), Some(b)) = (gs.first(), gs.last()) else { continue };
+        let r = Rect::new(a.x, l.baseline - l.ascent, b.x + b.adv, l.baseline + l.descent);
+        out.push(m.transform_rect_bbox(r));
+    }
+}
+
+/// The rectangles of bytes `start..end` of the text in the cell that `cells` leads to, in the
+/// composed text `ft` (frame matrix `m`): every fragment of the table that shows the cell.
+fn cell_rects(ft: &designcraft_compose::FrameText, cells: &[designcraft_doc::CellAddr], start: usize, end: usize, m: Affine, out: &mut Vec<Rect>) {
+    let Some((first, rest)) = cells.split_first() else { return };
+    for tf in ft.tables.iter().filter(|t| t.table == first.table) {
+        let Some(cell) = tf.cell(first.row, first.col) else { continue };
+        let Some(inner) = cell.text.frames.first() else { continue };
+        let cm = m * cell.text_xf();
+        if rest.is_empty() {
+            line_rects(&inner.lines, start, end, cm, out);
+        } else {
+            cell_rects(inner, rest, start, end, cm, out);
+        }
+    }
+}
+
+/// The rectangle of anchored item `id` in the composed text `ft` (frame matrix `m`), also when it
+/// sits in a table cell: an anchored item is not on the spread itself, so it is found where its
+/// story places it.
+fn anchored_rects(ft: &designcraft_compose::FrameText, id: designcraft_doc::ItemId, m: Affine, out: &mut Vec<Rect>) {
+    fn holds(it: &designcraft_doc::Item, id: designcraft_doc::ItemId) -> bool {
+        it.id == id || it.children().iter().any(|c| holds(c, id))
+    }
+    for o in &ft.objects {
+        if holds(&o.object.item, id) {
+            out.push(m.transform_rect_bbox(Rect::new(o.origin.x, o.origin.y, o.origin.x + o.size.0, o.origin.y + o.size.1)));
+        }
+    }
+    for tf in &ft.tables {
+        for cell in &tf.cells {
+            if let Some(inner) = cell.text.frames.first() {
+                anchored_rects(inner, id, m * cell.text_xf(), out);
+            }
+        }
+    }
+}
+
+/// The parent pages' items that the pages of spread `si` show, with everything inside them: each
+/// with the transform of what holds it (the move onto the page included) and the page showing it.
+fn parent_items_on(doc: &Document, si: usize) -> Vec<(Affine, &designcraft_doc::Item, usize)> {
+    let Some(sp) = doc.spreads.get(si) else { return Vec::new() };
+    let first = doc.first_page_of_spread(si);
+    let mut out = Vec::new();
+    for pi in 0..sp.pages.len() {
+        let mut stack: Vec<(Affine, &designcraft_doc::Item)> =
+            crate::export::shown_parent_items(doc, si, pi).into_iter().map(|(xf, it)| (xf, &**it)).collect();
+        while let Some((xf, it)) = stack.pop() {
+            if it.hidden || it.nonprinting {
+                continue;
+            }
+            stack.extend(it.shown_children().map(|c| (xf * it.xf, &**c)));
+            out.push((xf, it, first + pi));
+        }
+    }
+    out
+}
+
+/// What spread `si` shows, put together once for all its links: the composed text of every frame
+/// on it with the frame's matrix -- the spread's own frames and the parent pages' frames its pages
+/// show (composed for that page, as they are drawn) -- and the parent pages' items.
+struct Shown<'a> {
+    parents: Vec<(Affine, &'a designcraft_doc::Item, usize)>,
+    frames: Vec<(designcraft_doc::StoryId, std::sync::Arc<designcraft_compose::ComposedStory>, usize, Affine)>,
+}
+
+impl<'a> Shown<'a> {
+    fn new(doc: &'a Document, cache: &designcraft_compose::Cache, si: usize) -> Self {
+        let parents = parent_items_on(doc, si);
+        let mut frames = Vec::new();
+        for (&sid, st) in &doc.stories {
+            // Only stories with a frame on this spread or on a parent page it shows are composed.
+            let here = st.frames.iter().any(|f| doc.find(*f).is_some_and(|loc| loc.spread == SpreadRef::Doc(si)));
+            if here {
+                let cs = cache.get(doc, sid, None);
+                for (i, ft) in cs.frames.iter().enumerate() {
+                    let (Some(loc), Some(it)) = (doc.find(ft.frame), doc.item(ft.frame)) else { continue };
+                    if loc.spread == SpreadRef::Doc(si) {
+                        frames.push((sid, cs.clone(), i, doc.parent_xf(&loc) * doc.text_xf(it)));
+                    }
+                }
+            }
+            for (xf, it, page) in parents.iter().filter(|(_, it, _)| st.frames.contains(&it.id)) {
+                let cs = cache.get(doc, sid, Some(*page));
+                if let Some(i) = cs.frames.iter().position(|ft| ft.frame == it.id) {
+                    frames.push((sid, cs.clone(), i, *xf * doc.text_xf(it)));
+                }
+            }
+        }
+        // Text frames anchored in the text shown here (also in its table cells and footnotes, and
+        // inside groups) are not on the spread themselves: their text is found where the text
+        // that holds them places them, as it is drawn.
+        let mut seen = std::collections::HashSet::new();
+        let mut at = 0;
+        while at < frames.len() && frames.len() < 100_000 {
+            let (_, cs, i, m) = frames[at].clone();
+            at += 1;
+            let mut pending = vec![(&cs.frames[i], m)];
+            let mut items: Vec<(std::sync::Arc<designcraft_doc::AnchoredObject>, Affine)> = Vec::new();
+            while let Some((ft, xf)) = pending.pop() {
+                items.extend(ft.objects.iter().map(|o| (o.object.clone(), xf * Affine::translate(o.origin.to_vec2()))));
+                for note in &ft.notes {
+                    if let Some(inner) = note.text.frames.first() {
+                        pending.push((inner, xf * Affine::translate(note.origin.to_vec2())));
+                    }
+                }
+                for cell in ft.tables.iter().flat_map(|t| &t.cells) {
+                    if let Some(inner) = cell.text.frames.first() {
+                        pending.push((inner, xf * cell.text_xf()));
+                    }
+                }
+            }
+            for (object, xf) in items {
+                let mut stack: Vec<(&designcraft_doc::Item, Affine)> = vec![(&object.item, xf)];
+                while let Some((it, parent)) = stack.pop() {
+                    if it.hidden || it.nonprinting {
+                        continue;
+                    }
+                    if let Some(tf) = it.text_frame() {
+                        if seen.insert(it.id) {
+                            let inner = cache.get(doc, tf.story, None);
+                            if let Some(k) = inner.frames.iter().position(|ft| ft.frame == it.id) {
+                                frames.push((tf.story, inner.clone(), k, parent * doc.text_xf(it)));
+                            }
+                        }
+                    }
+                    stack.extend(it.shown_children().map(|c| (&**c, parent * it.xf)));
+                }
+            }
+        }
+        Shown { parents, frames }
+    }
+
+    /// The composed frames of `story` (or of every story), each with its frame matrix.
+    fn frames_on(&self, story: Option<designcraft_doc::StoryId>, mut f: impl FnMut(&designcraft_compose::FrameText, Affine)) {
+        for (sid, cs, i, m) in &self.frames {
+            if story.is_none_or(|s| s == *sid) {
+                f(&cs.frames[*i], *m);
+            }
+        }
+    }
+}
+
 /// Spread-space rectangles covered by a hyperlink source on spread `si`.
-fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &HyperlinkSource, si: usize) -> Vec<Rect> {
+fn source_rects(doc: &Document, shown: &Shown, src: &HyperlinkSource, si: usize) -> Vec<Rect> {
     match src {
         HyperlinkSource::Item { id } => match (doc.find(*id), doc.item(*id)) {
             (Some(loc), Some(it)) if loc.spread == SpreadRef::Doc(si) => vec![doc.parent_xf(&loc).transform_rect_bbox(it.bounds())],
-            _ => vec![],
-        },
-        HyperlinkSource::Text { story, start, end } => {
-            let cs = cache.get(doc, *story, None);
-            let mut out = Vec::new();
-            for ft in &cs.frames {
-                let (Some(loc), Some(it)) = (doc.find(ft.frame), doc.item(ft.frame)) else { continue };
-                if loc.spread != SpreadRef::Doc(si) {
-                    continue;
-                }
-                let m: Affine = doc.parent_xf(&loc) * doc.text_xf(it);
-                for l in &ft.lines {
-                    if l.range.end <= *start || l.range.start >= *end {
-                        continue;
-                    }
-                    let gs: Vec<_> = l.glyphs.iter().filter(|g| g.len > 0 && g.byte >= *start && g.byte < *end).collect();
-                    let (Some(a), Some(b)) = (gs.first(), gs.last()) else { continue };
-                    let r = Rect::new(a.x, l.baseline - l.ascent, b.x + b.adv, l.baseline + l.descent);
-                    out.push(m.transform_rect_bbox(r));
-                }
+            // On a parent page: linked on every page of the spread that shows it.
+            (Some(_), _) => shown.parents.iter().filter(|(_, it, _)| it.id == *id).map(|(xf, it, _)| xf.transform_rect_bbox(it.bounds())).collect(),
+            // Not on a spread: an anchored item, found in the text that places it.
+            (None, _) => {
+                let mut out = Vec::new();
+                shown.frames_on(None, |ft, m| anchored_rects(ft, *id, m, &mut out));
+                out
             }
+        },
+        HyperlinkSource::CellText { story, cells, start, end } => {
+            let mut out = Vec::new();
+            shown.frames_on(Some(*story), |ft, m| cell_rects(ft, cells, *start, *end, m, &mut out));
+            out
+        }
+        HyperlinkSource::Text { story, start, end } => {
+            let mut out = Vec::new();
+            shown.frames_on(Some(*story), |ft, m| line_rects(&ft.lines, *start, *end, m, &mut out));
             out
         }
     }
@@ -60,8 +212,9 @@ fn source_rects(doc: &Document, cache: &designcraft_compose::Cache, src: &Hyperl
 pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sheets: &[Sheet], idx: usize) -> Vec<Annotation> {
     let sh = &sheets[idx];
     let mut out = Vec::new();
+    let shown = Shown::new(doc, cache, sh.spread);
     for h in &doc.hyperlinks {
-        for r in source_rects(doc, cache, &h.source, sh.spread) {
+        for r in source_rects(doc, &shown, &h.source, sh.spread) {
             let r = r.intersect(sh.bleed);
             if r.width() <= 0.0 || r.height() <= 0.0 {
                 continue;
@@ -135,7 +288,7 @@ pub(crate) fn annotations(doc: &Document, cache: &designcraft_compose::Cache, sh
             for ((pos, _), x) in st.text.match_indices(designcraft_doc::XREF_MARK).zip(&st.xrefs) {
                 let Some(i) = index.page_index(x.target).and_then(|p| sheet_of_page(doc, sheets, p)) else { continue };
                 let src = HyperlinkSource::Text { story: st.id, start: pos, end: pos + designcraft_doc::XREF_MARK.len_utf8() };
-                for r in source_rects(doc, cache, &src, sh.spread) {
+                for r in source_rects(doc, &shown, &src, sh.spread) {
                     let r = r.intersect(sh.bleed);
                     let rect = krilla::geom::Rect::from_ltrb(
                         (r.x0 - sh.media.x0) as f32,

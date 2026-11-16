@@ -187,7 +187,12 @@ impl<'r> Importer<'r> {
                 cell.source_id = me.to_string();
             }
             let default_para = cell.text.paras.first().cloned().unwrap_or_default();
+            let pending = self.nested_pending.len();
             cell.text = self.story_with_para(StoryId(0), &cell_el, default_para);
+            // Hyperlink sources in this cell's text (and in tables inside it) are found by it.
+            for p in &mut self.nested_pending[pending..] {
+                p.1.push(designcraft_doc::CellAddr { table: id, row: r, col: c });
+            }
             self.read_cell_attrs(&mut cell, &options, border_unset);
             if let Some(slot) = t.cell_mut(r, c) {
                 *slot = cell;

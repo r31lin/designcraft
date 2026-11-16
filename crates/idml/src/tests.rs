@@ -1559,19 +1559,27 @@ fn links_whose_text_is_not_in_a_document_story_are_dropped_and_the_rest_still_fi
     d.check().unwrap();
 
     use designcraft_doc::HyperlinkSource as S;
-    // Only the link whose text is in a story of the document survives.
-    assert_eq!(d.hyperlinks.len(), 1, "{:?}", d.hyperlinks);
+    // The link whose text is in a story of the document survives, and so does the one whose text
+    // is in a table cell of that story.
+    assert_eq!(d.hyperlinks.len(), 2, "{:?}", d.hyperlinks);
     let S::Text { story, start, end } = d.hyperlinks[0].source else { panic!("{:?}", d.hyperlinks[0].source) };
     let text = &d.story(story).expect("the link names a story the document has").text;
 
     // And its range still covers its own words after the index markers went in at the start.
     assert_eq!(text.get(start..end), Some("the plate"), "the link covers the text it came from, in {text:?}");
 
-    // The two that cannot be represented say where they were, rather than that their source was
-    // not a run of text -- it was, just not in a story of the document.
+    // The link in the cell is found by its story, the cell and the bytes of the cell's text.
+    let from_cell = d.hyperlinks.iter().find(|h| h.name == "From a cell").expect("the cell's link is kept");
+    let S::CellText { story: cell_story, ref cells, start, end } = from_cell.source else { panic!("{:?}", from_cell.source) };
+    assert_eq!(cell_story, story);
+    let [at] = cells.as_slice() else { panic!("one cell leads to the text: {cells:?}") };
+    let table = d.story(cell_story).unwrap().tables.values().find(|t| t.id == at.table).expect("the cell's table");
+    assert_eq!(table.cell(at.row, at.col).unwrap().text.text.get(start..end), Some("link"));
+
+    // The one that cannot be represented says where it leads, rather than that its source was
+    // not a run of text.
     let cell: Vec<&String> = r.warnings.iter().filter(|w| w.contains("table cell or a footnote")).collect();
-    assert_eq!(cell.len(), 2, "both are reported: {:?}", r.warnings);
-    assert!(cell.iter().any(|w| w.contains("From a cell") && w.contains("its source is text")), "{cell:?}");
+    assert_eq!(cell.len(), 1, "the link into a cell is reported: {:?}", r.warnings);
     assert!(cell.iter().any(|w| w.contains("Into a cell") && w.contains("it leads to text")), "{cell:?}");
     assert!(!r.warnings.iter().any(|w| w.contains("is not a page item or a run of text")), "{:?}", r.warnings);
 }

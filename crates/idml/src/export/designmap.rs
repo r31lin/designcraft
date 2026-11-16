@@ -221,6 +221,8 @@ impl<'a> Ex<'a> {
                 }
                 So::Item { .. } => vec![],
                 So::Text { .. } => text_sources.iter().filter(|(_, k)| *k == i).map(|(me, _)| me.clone()).collect(),
+                // A link on cell text is not written back yet (its source would go inside the cell).
+                So::CellText { .. } => vec![],
             };
             for src in sources {
                 let mut el = El::new("Hyperlink")
