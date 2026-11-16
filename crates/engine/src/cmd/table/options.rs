@@ -76,25 +76,30 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let composed = |r: usize, c: usize| designcraft_compose::table::find_cell(&cs, g.table, r, c).map(|(_, _, pc)| pc);
     // The least free width beside the table in the text columns it stands in.
     let room = cs.frames.iter().flat_map(|f| f.tables.iter()).filter(|f| f.table == g.table).map(|f| f.room).reduce(f64::min);
-    let owners = t.owners();
-    let cells: Vec<Value> = (0..t.nrows())
-        .flat_map(|r| (0..t.ncols()).map(move |c| (r, c)))
-        .filter(|&(r, c)| owners[r * t.ncols() + c] == (r, c))
-        .filter_map(|(r, c)| {
-            let cell = t.cell(r, c)?;
-            let placed = composed(r, c);
-            let too_wide: Option<Vec<[usize; 2]>> = placed
-                .map(|pc| pc.text.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| l.end_x > l.x1 + 0.5).map(|l| [l.range.start, l.range.end]).collect());
-            Some(json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
-                "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style,
-                "overset": placed.map(|pc| pc.overset), "tooWide": too_wide,
-                "lines": placed.map(|pc| pc.text.frames.iter().map(|f| f.lines.len()).sum::<usize>()),
-                "height": placed.map(|pc| pc.rect.height())}))
-        })
-        .collect();
-    Ok(json!({
+    let mut out = json!({
         "story": g.story.0, "table": g.table, "anchor": st.doc.story(g.story).and_then(|x| x.table_anchor(g.table)),
         "rows": t.rows, "columns": t.columns, "headerRows": t.header_rows(), "footerRows": t.footer_rows(),
-        "cells": cells, "options": t.options, "range": g.range, "style": t.style, "room": room,
-    }))
+        "options": t.options, "range": g.range, "style": t.style, "room": room,
+    });
+    if p.get("cells").and_then(Value::as_bool) != Some(false) {
+        let owners = t.owners();
+        let cells: Vec<Value> = (0..t.nrows())
+            .flat_map(|r| (0..t.ncols()).map(move |c| (r, c)))
+            .filter(|&(r, c)| owners[r * t.ncols() + c] == (r, c))
+            .filter_map(|(r, c)| {
+                let cell = t.cell(r, c)?;
+                let placed = composed(r, c);
+                let too_wide: Option<Vec<[usize; 2]>> = placed.map(|pc| {
+                    pc.text.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| l.end_x > l.x1 + 0.5).map(|l| [l.range.start, l.range.end]).collect()
+                });
+                Some(json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
+                    "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style,
+                    "overset": placed.map(|pc| pc.overset), "tooWide": too_wide,
+                    "lines": placed.map(|pc| pc.text.frames.iter().map(|f| f.lines.len()).sum::<usize>()),
+                    "height": placed.map(|pc| pc.rect.height())}))
+            })
+            .collect();
+        out["cells"] = json!(cells);
+    }
+    Ok(out)
 }
