@@ -201,8 +201,8 @@ impl<'r> Importer<'r> {
                             craft_idml::model::ContentPart::Text(text) => {
                                 let text: String = text
                                     .chars()
-                                // U+FEFF stays: InDesign keeps it in the text (a translation
-                                // workflow wraps protected text in it), and XML export writes it.
+                                    // U+FEFF stays: InDesign keeps it in the text (a translation
+                                    // workflow wraps protected text in it), and XML export writes it.
                                     .map(|c| if c == '\n' || c == '\r' || c == '\u{2029}' { st::FORCED_LINE_BREAK } else { c })
                                     .collect();
                                 b.push(&text, cf);

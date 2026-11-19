@@ -240,6 +240,15 @@ impl<'a> Ex<'a> {
         }
     }
 
+    /// Anchored object `k` of `s`, inside its XML element if it has one.
+    fn anchored_object_xml(&mut self, s: &Story, k: usize) -> Option<El> {
+        let el = self.anchored_object(s, k)?;
+        Some(match s.objects.get(k) {
+            Some(o) => self.anchored_xml(&o.item, el),
+            None => el,
+        })
+    }
+
     /// `ParagraphStyleRange`s of a story (or a table cell's story), with its inline XML elements.
     pub(super) fn story_paras(&mut self, s: &Story) -> Vec<El> {
         let paras = self.story_paras_marked(s);
@@ -387,11 +396,7 @@ impl<'a> Ex<'a> {
                     flush_text(&mut cur, &mut pending);
                     flush_content(&mut pending, &mut out);
                     let k = marks.object.partition_point(|&at| at < seg_start + ci);
-                    if let Some(el) = self.anchored_object(s, k) {
-                        let el = match s.objects.get(k) {
-                            Some(o) => self.anchored_xml(&o.item, el),
-                            None => el,
-                        };
+                    if let Some(el) = self.anchored_object_xml(s, k) {
                         out.push(Node::El(el));
                     }
                 } else if ch == designcraft_doc::INDEX_MARK {

@@ -12,9 +12,7 @@ use serde_json::Value;
 #[cfg(test)]
 use std::collections::HashSet;
 
-pub use craft_designcraft_format::{
-    EXTENSION, Error as FormatError, MAX_PREVIEW_BYTES, MIME, PREVIEW, VERSION, is_designcraft, starts_designcraft,
-};
+pub use craft_designcraft_format::{EXTENSION, Error as FormatError, MAX_PREVIEW_BYTES, MIME, PREVIEW, VERSION, is_designcraft, starts_designcraft};
 
 /// The PNG bytes of a `.designcraft` file's preview, reading only the zip's directory and that
 /// entry. None for files without one (saved before previews, or legacy JSON) or that aren't ours.

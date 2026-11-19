@@ -5689,9 +5689,17 @@ fn links_cross_references_and_destinations_in_table_cells() {
 fn export_writes_the_current_page_of_a_cross_reference() {
     let mut d = Document::new(&NewDocument::default());
     let lid = d.default_layer();
-    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Target
+    let (_, sid) = d
+        .add_text_frame(
+            SpreadRef::Doc(0),
+            Rect::new(40.0, 40.0, 400.0, 400.0),
+            lid,
+            "Target
 See 
-", ParaFormat::default()).unwrap();
+",
+            ParaFormat::default(),
+        )
+        .unwrap();
     d.xref_formats.push(designcraft_doc::XrefFormat { name: "Page".into(), definition: "<pageNum />".into() });
     let st = d.story_mut(sid).unwrap();
     let target = st.insert_anchor(0, "Target");

@@ -93,7 +93,7 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
                     pc.text.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| l.end_x > l.x1 + 0.5).map(|l| [l.range.start, l.range.end]).collect()
                 });
                 Some(json!({"row": r, "col": c, "rowSpan": cell.row_span, "colSpan": cell.col_span, "text": cell.text.text, "fill": cell.fill,
-                    "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style,
+                    "insets": cell.insets, "vj": cell.vj, "firstBaseline": cell.first_baseline, "firstBaselineMin": cell.first_baseline_min, "rotation": cell.rotation, "style": cell.style, "diagonal": cell.diagonal,
                     "overset": placed.map(|pc| pc.overset), "tooWide": too_wide,
                     "lines": placed.map(|pc| pc.text.frames.iter().map(|f| f.lines.len()).sum::<usize>()),
                     "height": placed.map(|pc| pc.rect.height())}))

@@ -39,6 +39,10 @@ pub struct PlacedCell {
     pub repeated: bool,
     /// Graphic cell content (drawn at `clip`'s top left, clipped to it).
     pub graphic: Option<designcraft_doc::Graphic>,
+    /// The cell's diagonal lines (Cell Options › Diagonal Lines), corner to corner of `rect`.
+    pub diagonals: Vec<StrokeSeg>,
+    /// Whether the diagonals are drawn over the cell's contents (otherwise under them).
+    pub diagonals_in_front: bool,
 }
 
 /// One cell edge (or the table border) to stroke.
@@ -99,6 +103,10 @@ impl TableFrag {
             c.rect = c.rect + v;
             c.clip = c.clip + v;
             c.origin += v;
+            for s in &mut c.diagonals {
+                s.a += v;
+                s.b += v;
+            }
         }
         for r in &mut self.rows {
             r.1 += dy;
@@ -724,6 +732,14 @@ fn emit(
                 overset,
                 repeated,
                 graphic: cell.graphic.clone(),
+                diagonals: cell
+                    .diagonal
+                    .segments(rect)
+                    .into_iter()
+                    .filter(|_| cell.diagonal.stroke.is_visible())
+                    .map(|(a, b)| StrokeSeg { a, b, stroke: cell.diagonal.stroke.clone() })
+                    .collect(),
+                diagonals_in_front: cell.diagonal.in_front,
             });
         }
     }
@@ -1414,9 +1430,12 @@ ab",
     /// maximum; the lines past it are overset in the cell.
     #[test]
     fn an_at_least_row_stops_growing_at_its_maximum_height() {
-        let cell = text_cell("gyp
+        let cell = text_cell(
+            "gyp
 jqp
-gyp", 8.5);
+gyp",
+            8.5,
+        );
         let free = compose_table(single_table(cell.clone()), 200.0);
         let grown = free.frames[0].tables[0].cell(0, 0).unwrap().rect.height();
         assert!(grown > 20.0, "three lines: {grown}");

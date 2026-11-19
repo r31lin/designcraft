@@ -735,7 +735,8 @@ fn an_unlinked_image_without_data_is_missing() {
     let empty = designcraft_doc::Asset { mime: "image/png".into(), ..Default::default() };
     assert!(empty.link.is_none() && empty.data.is_empty());
     assert_eq!(status_cached(&empty, None, &mut Default::default()), "missing");
-    let embedded = designcraft_doc::Asset { mime: "image/png".into(), data: designcraft_doc::AssetData::embedded(vec![1, 2, 3]), ..Default::default() };
+    let embedded =
+        designcraft_doc::Asset { mime: "image/png".into(), data: designcraft_doc::AssetData::embedded(vec![1, 2, 3]), ..Default::default() };
     assert_eq!(status_cached(&embedded, None, &mut Default::default()), "embedded");
 }
 
