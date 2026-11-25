@@ -433,7 +433,13 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
             continue;
         }
         if is_forced(g.ch) {
-            it.push(Item::glue(0.0, INF, 0.0));
+            // A forced line break in justified text ends a line that is justified like any other
+            // (InDesign spreads it to the full measure), so it gets no fill and the paragraph is
+            // broken to fill it: with a fill the breaker would leave a word alone on that line and
+            // set the paragraph a line longer. Other forced breaks end a line as a paragraph's
+            // last line does.
+            let justified_line_break = sp.justify && g.ch == designcraft_doc::story::FORCED_LINE_BREAK;
+            it.push(Item::glue(0.0, if justified_line_break { 0.0 } else { INF }, 0.0));
             ig.push(i);
             let mut p = Item::penalty(0.0, -INF, false);
             p.hang = prev_hang;

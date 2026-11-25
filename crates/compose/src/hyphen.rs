@@ -109,12 +109,26 @@ impl Lang {
 }
 
 /// Accept explicit reform names and unqualified German locales (our modern default), but never
-/// silently substitute reform patterns for another spelling variant imported from IDML.
+/// silently substitute reform patterns for the traditional spelling imported from IDML. The 1996
+/// reform (InDesign's "German: Reformed" and "German: 1996 Reform") breaks words as the 2006 one
+/// does but for a few single-vowel syllables, so its text takes the reformed patterns too:
+/// without them a narrow justified column sets a line more than InDesign and its last line is
+/// overset.
 fn german_2006_language(language: &str) -> bool {
     let language = language.trim();
     let normalized = language.strip_prefix("$ID/").unwrap_or(language).to_lowercase();
     let words: Vec<&str> = normalized.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    matches!(words.as_slice(), ["german", "2006", "reform"] | ["german", "swiss", "2006", "reform"] | ["de"] | ["de", _] | ["de", _, "2006"])
+    matches!(
+        words.as_slice(),
+        ["german", "2006", "reform"]
+            | ["german", "swiss", "2006", "reform"]
+            | ["german", "austria" | "austrian", "2006", "reform"]
+            | ["german", "reformed"]
+            | ["german", "1996", "reform"]
+            | ["de"]
+            | ["de", _]
+            | ["de", _, "2006" | "1996"]
+    )
 }
 
 /// Where a word's break points came from.
@@ -662,6 +676,20 @@ mod tests {
     }
 
     #[test]
+    fn the_1996_reform_takes_the_reformed_patterns() {
+        let reformed = Lang::for_language("German: 2006 Reform").unwrap();
+        for name in ["German: Reformed", "$ID/German: Reformed", "German: 1996 Reform", "de_DE_1996", "de_AT_1996", "German: Austria 2006 Reform"] {
+            assert_eq!(Lang::for_language(name), Some(reformed), "{name}");
+        }
+        // The breaks InDesign makes in such text: after three letters at least, three before the end.
+        let lim = Limits { min_word: 6, after_first: 3, before_last: 3, ..Limits::default() };
+        let de = Lang::for_language("$ID/German: Reformed").unwrap();
+        for (word, at) in [("weitere", 3), ("Ertragskarten", 10)] {
+            assert!(hyphen_points_in(word, &lim, de).contains(&at), "{word}: {:?}", hyphen_points_in(word, &lim, de));
+        }
+    }
+
+    #[test]
     fn non_2006_german_has_no_bundled_hyphenation() {
         for name in [
             "German",
@@ -669,12 +697,10 @@ mod tests {
             "$ID/German: Traditional",
             "German: Swiss",
             "German: 1901",
-            "German: 1996 Reform",
             "German: Unknown",
             "German: Traditional 2006 Reform",
             "de_DE_1901",
             "de-CH-1901",
-            "de_AT_1996",
             "de_DE_2099",
         ] {
             assert_eq!(designcraft_doc::language_subtag(designcraft_doc::language_tag(name).unwrap()), "de", "{name}");
