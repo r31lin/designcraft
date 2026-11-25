@@ -772,7 +772,7 @@ fn shape_run(
     shape_run_raw(db, text, range, p, env, styles, sub, out);
     let run = &mut out[start..];
     if p.kerning == Kerning::Optical {
-        crate::optical::kern_run(db, run, p.tracking / 1000.0 * p.size);
+        crate::optical::kern_run(db, run, p.tracking / 1000.0 * p.size, p.size);
     }
     let em = p.size * p.h_scale;
     for g in run.iter_mut().filter(|g| g.adv > 0.0 && !g.ch.is_control()) {

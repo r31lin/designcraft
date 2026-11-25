@@ -53,6 +53,32 @@ const FLOOR: f64 = 0.05;
 /// Tightest and loosest adjustment, in em.
 const MAX_TIGHTEN: f64 = -0.145;
 const MAX_LOOSEN: f64 = 0.024;
+/// What the band measure leaves out, by the kind of pair, in em: InDesign sets every kind a
+/// little wider than the adjustment above (the mean difference over 28 faces and 4,700 pairs
+/// each, read from its kerning values at 12 pt): two lowercase letters least, a pair with a
+/// capital more, digits and pairs with punctuation most.
+const WIDER_LOWERCASE: f64 = 0.0040;
+const WIDER_CAPITAL: f64 = 0.0060;
+const WIDER_DIGITS: f64 = 0.0065;
+const WIDER_PUNCTUATION: f64 = 0.0105;
+/// The constants above give a pair's adjustment at `REF_SIZE` points. At another type size
+/// InDesign's value is that one scaled and shifted: `scale × adjustment + shift`, both straight
+/// lines in the size from `SMALL_SIZE` to `REF_SIZE` and from there to `LARGE_SIZE`, and fixed
+/// outside (read from its kerning values for twelve faces at 4 to 144 pt: the line fits every
+/// pair of a face within 0.001 em). Small text is set more openly and its pairs evened out,
+/// large text tighter with more contrast: at 6 pt the scale is `SMALL_SCALE` and the shift
+/// `small_shift` em, at 72 pt `LARGE_SCALE` and `LARGE_SHIFT` times that.
+const REF_SIZE: f64 = 12.0;
+const SMALL_SIZE: f64 = 6.0;
+const LARGE_SIZE: f64 = 72.0;
+const SMALL_SCALE: f64 = 0.891;
+const LARGE_SCALE: f64 = 1.105;
+/// The shift at `SMALL_SIZE` for a font whose `n` advances `SHIFT_N` em, and what it grows by
+/// per em of a wider `n`.
+const SMALL_SHIFT: f64 = 0.0262;
+const SHIFT_N: f64 = 0.57;
+const SHIFT_WIDTH: f64 = 0.030;
+const LARGE_SHIFT: f64 = -0.70;
 /// A glyph wider or taller than this many em is not measured.
 const MAX_EXTENT: f64 = 8.0;
 const PROFILE_CACHE_MAX: usize = 20_000;
@@ -210,9 +236,47 @@ fn adjustment(target: f64, near: f64, far: f64, min: f64, upem: f64) -> f64 {
     adj.clamp(MAX_TIGHTEN * upem, MAX_LOOSEN * upem)
 }
 
+/// How much wider than its measured adjustment the pair `a` `b` is set, in em.
+fn wider(a: char, b: char) -> f64 {
+    if !a.is_alphanumeric() || !b.is_alphanumeric() {
+        WIDER_PUNCTUATION
+    } else if a.is_numeric() && b.is_numeric() {
+        WIDER_DIGITS
+    } else if a.is_uppercase() || b.is_uppercase() {
+        WIDER_CAPITAL
+    } else {
+        WIDER_LOWERCASE
+    }
+}
+
+/// The shift of a face's pairs at `SMALL_SIZE` points, in em.
+fn small_shift(face: &FontFace) -> f64 {
+    let n = face.glyph_for('n');
+    let width = if n == 0 { SHIFT_N } else { face.advance(n) / face.upem };
+    SMALL_SHIFT + SHIFT_WIDTH * (width - SHIFT_N)
+}
+
+/// How the adjustment at `REF_SIZE` points becomes the one at `size` points: (scale, shift as a
+/// fraction of the face's shift at `SMALL_SIZE`). (1, 0) at `REF_SIZE` and for a size that is no
+/// positive number.
+pub(crate) fn size_law(size: f64) -> (f64, f64) {
+    if !(size.is_finite() && size > 0.0) {
+        return (1.0, 0.0);
+    }
+    if size < REF_SIZE {
+        let t = ((REF_SIZE - size) / (REF_SIZE - SMALL_SIZE)).min(1.0);
+        (1.0 + t * (SMALL_SCALE - 1.0), t)
+    } else {
+        let t = ((size - REF_SIZE) / (LARGE_SIZE - REF_SIZE)).min(1.0);
+        (1.0 + t * (LARGE_SCALE - 1.0), t * LARGE_SHIFT)
+    }
+}
+
 /// Kern the pairs of one shaped run optically: the first glyph of each eligible pair gets its
-/// advance adjusted. `tracking` is the tracking already added to each advance, in points.
-pub(crate) fn kern_run(db: &ScopedFonts<'_>, run: &mut [Glyph], tracking: f64) {
+/// advance adjusted. `tracking` is the tracking already added to each advance, in points, and
+/// `size` the type size in points.
+pub(crate) fn kern_run(db: &ScopedFonts<'_>, run: &mut [Glyph], tracking: f64, size: f64) {
+    let (scale, shift) = size_law(size);
     let eligible = |g: &Glyph| {
         g.len > 0
             && g.gid != 0
@@ -235,7 +299,8 @@ pub(crate) fn kern_run(db: &ScopedFonts<'_>, run: &mut [Glyph], tracking: f64) {
         // plus the glyphs' own x offsets; in font units.
         let adv = (a.adv - tracking + b.dx - a.dx) / a.sx;
         let Some((near, far, min)) = pa.white(&pb, adv, face.upem) else { continue };
-        let adj = adjustment(target(face), near, far, min, face.upem);
+        let at_ref = adjustment(target(face), near, far, min, face.upem) + wider(a.ch, b.ch) * face.upem;
+        let adj = scale * at_ref + shift * small_shift(face) * face.upem;
         if adj.is_finite()
             && let Some(g) = run.get_mut(i)
         {
@@ -293,6 +358,49 @@ mod tests {
         assert!((adj(200.0, 200.0, 60.0) + 10.0).abs() < 1e-9);
         assert!((adj(100.0, 100.0, -50.0) - MAX_LOOSEN * 1000.0).abs() < 1e-9);
         assert!((adjustment(-1000.0, 247.0, 1000.0, f64::INFINITY, 1000.0) - MAX_TIGHTEN * 1000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_adjustment_follows_the_type_size() {
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9;
+        // The constants are the 12 pt values.
+        assert!(near(size_law(12.0), (1.0, 0.0)));
+        // Small text: evened out and shifted open, in a straight line down to 6 pt, fixed below.
+        assert!(near(size_law(6.0), (SMALL_SCALE, 1.0)) && near(size_law(4.0), size_law(6.0)));
+        assert!(near(size_law(9.0), (1.0 + 0.5 * (SMALL_SCALE - 1.0), 0.5)));
+        // Large text: more contrast and shifted tight, in a straight line up to 72 pt, fixed above.
+        assert!(near(size_law(72.0), (LARGE_SCALE, LARGE_SHIFT)) && near(size_law(144.0), size_law(72.0)));
+        assert!(near(size_law(42.0), (1.0 + 0.5 * (LARGE_SCALE - 1.0), 0.5 * LARGE_SHIFT)));
+        // No size: the 12 pt values.
+        assert!(near(size_law(0.0), (1.0, 0.0)) && near(size_law(f64::NAN), (1.0, 0.0)) && near(size_law(-3.0), (1.0, 0.0)));
+        // InDesign's values for Arial's `er`: -5 at 12 pt, +10 at 8.5 pt, +21 at 6 pt, -23 at 72 pt
+        // (1/1000 em); its `n` advances 0.556 em.
+        let shift = SMALL_SHIFT + SHIFT_WIDTH * (0.556 - SHIFT_N);
+        let at = |size: f64| {
+            let (scale, part) = size_law(size);
+            (scale * -0.005 + part * shift) * 1000.0
+        };
+        assert!(
+            (at(8.5) - 10.0).abs() < 1.5 && (at(6.0) - 21.0).abs() < 1.5 && (at(72.0) + 23.0).abs() < 1.5,
+            "{} {} {}",
+            at(8.5),
+            at(6.0),
+            at(72.0)
+        );
+    }
+
+    #[test]
+    fn every_kind_of_pair_is_set_a_little_wider() {
+        assert!((wider('e', 'r') - WIDER_LOWERCASE).abs() < 1e-12 && (wider('ä', 'ß') - WIDER_LOWERCASE).abs() < 1e-12);
+        assert!(
+            (wider('T', 'o') - WIDER_CAPITAL).abs() < 1e-12
+                && (wider('o', 'T') - WIDER_CAPITAL).abs() < 1e-12
+                && (wider('A', 'V') - WIDER_CAPITAL).abs() < 1e-12
+        );
+        assert!((wider('1', '7') - WIDER_DIGITS).abs() < 1e-12);
+        assert!((wider('r', '.') - WIDER_PUNCTUATION).abs() < 1e-12 && (wider('(', 'S') - WIDER_PUNCTUATION).abs() < 1e-12);
+        // A digit beside a letter counts as the letter does.
+        assert!((wider('x', '2') - WIDER_LOWERCASE).abs() < 1e-12 && (wider('A', '4') - WIDER_CAPITAL).abs() < 1e-12);
     }
 
     #[test]

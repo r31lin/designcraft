@@ -154,8 +154,8 @@ fn a_threaded_frame_before_the_last_does_not_auto_size() {
 }
 
 #[test]
-fn opening_leaves_auto_size_frames_as_they_are() {
-    // A 36 pt label in a frame 0.8 × its size tall: overset until an edit fits it.
+fn opening_grows_an_auto_size_frame_its_text_does_not_fit() {
+    // A 36 pt label in a frame 0.8 × its size tall: overset as the file has it.
     let mut s = session();
     let r = s.execute("frame.create", &json!({"rect": [36.0, 36.0, 300.0, 64.8], "content": "text"})).unwrap();
     let (id, sid) = (ItemId(r["id"].as_u64().unwrap()), StoryId(r["story"].as_u64().unwrap()));
@@ -177,15 +177,29 @@ fn opening_leaves_auto_size_frames_as_they_are() {
     s.execute("file.openIdml", &json!({"base64": idml, "name": "labels.idml"})).unwrap();
     let d = &s.doc().unwrap().doc;
     let (fid, story) = d.stories.values().find(|st| st.text == "Brand Bible").map(|st| (st.frames[0], st.id)).unwrap();
-    let b = bounds(&s, fid);
-    assert!((b.height() - orig.height()).abs() < 1e-3 && (b.y0 - orig.y0).abs() < 1e-3, "{b:?}");
-    assert!(overset(&s, story));
-    // The first edit to the story fits the frame.
-    s.execute("text.select", &json!({"story": story.0, "anchor": 11, "focus": 11})).unwrap();
-    s.execute("text.insert", &json!({"text": "!"})).unwrap();
+    // InDesign keeps an auto-size frame fitted, so a file never has one overset: opening grows it
+    // from its reference point, here the top.
     assert!(!overset(&s, story));
     let b = bounds(&s, fid);
     assert!(b.height() > 36.0 && (b.y0 - orig.y0).abs() < 1e-3, "{b:?}");
+    // A frame whose text fits keeps the size the file gives it, also when it is larger than the text needs.
+    let mut s2 = session();
+    let r = s2.execute("frame.create", &json!({"rect": [36.0, 36.0, 300.0, 200.0], "content": "text"})).unwrap();
+    let id2 = ItemId(r["id"].as_u64().unwrap());
+    s2.execute("text.insert", &json!({"text": "Brand"})).unwrap();
+    s2.edit(|d, _| {
+        if let Some(tf) = d.item_mut(id2).and_then(designcraft_doc::Item::text_frame_mut) {
+            tf.options.auto_size = AutoSize::HeightOnly;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let before = bounds(&s2, id2);
+    let idml = s2.execute("file.exportIdml", &json!({})).unwrap()["base64"].clone();
+    s2.execute("file.openIdml", &json!({"base64": idml, "name": "roomy.idml"})).unwrap();
+    let d = &s2.doc().unwrap().doc;
+    let fid2 = d.stories.values().find(|st| st.text == "Brand").map(|st| st.frames[0]).unwrap();
+    assert!((bounds(&s2, fid2).height() - before.height()).abs() < 1e-3, "a frame with room keeps its height");
 }
 
 #[test]

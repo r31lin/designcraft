@@ -3149,7 +3149,7 @@ fn vertical_justification_keeps_earlier_descenders_inside() {
 
 /// With Align to Baseline Grid, Center and Bottom move the lines by whole grid steps, so every
 /// line stays on the grid: Bottom puts the last baseline on the lowest grid line above the bottom
-/// inset, and Center on the grid line nearest the centered place. Justify keeps the first and last
+/// inset, and Center on the last grid line before the centered place. Justify keeps the first and last
 /// lines on the grid and spreads the lines between them.
 #[test]
 fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
@@ -3180,7 +3180,7 @@ fn vertical_justification_keeps_grid_aligned_lines_on_the_grid() {
     assert!(center.iter().all(|&b| on_grid(b, grid)), "Center keeps every line on the grid: {center:?}");
     let shift = center[0] - top[0];
     let ideal = (area.y1 - top[2]) / 2.0;
-    assert!(shift > 1.0 && (shift - ideal).abs() <= inc / 2.0 + 1e-6, "Center: moved {shift}, centered at {ideal}");
+    assert!(shift >= -1e-6 && shift <= ideal + 1e-6 && ideal - shift < inc, "Center: moved {shift}, centered at {ideal}");
     assert!(center[2] <= area.y1 + 1e-6);
 
     let (_, justify, _) = compose_with(Justify, GridAlign::AllLines);
@@ -3287,8 +3287,8 @@ fn vertical_justification_with_an_extreme_grid_increment_stays_finite() {
 
 /// In a shaped frame that narrows and widens again, Align to Baseline Grid takes the grid step
 /// nearest the place Bottom or Center would choose at which the line's slot fits the outline:
-/// Bottom goes up past steps in the narrow part, and Center goes down a step when the step nearest
-/// the middle is in the narrow part and the next one fits.
+/// Bottom goes up past steps in the narrow part, and Center takes the fitting step nearest the last
+/// one before the middle when that one is in the narrow part.
 #[test]
 fn vertical_justification_on_the_grid_skips_steps_that_leave_a_shaped_frame() {
     use designcraft_doc::GridAlign;
@@ -3323,11 +3323,11 @@ fn vertical_justification_on_the_grid_skips_steps_that_leave_a_shaped_frame() {
     assert!(b <= 100.0 + 1e-6 || lower(b, band_top), "Bottom: the line's band {band_top}..{b} reaches into the narrow part");
     assert!(b > top, "Bottom moves the line down a grid step that fits: {b}, Top at {top}");
 
-    // A 45 pt grid: the step nearest the middle puts the baseline at 180 pt, in the waist; the
-    // step below it fits in the lower full-width part.
+    // A 45 pt grid: the last step before the middle puts the baseline at 135 pt, in the waist;
+    // the step above it fits in the upper full-width part.
     let (grid, b, band_top) = compose_with(Center, 45.0);
     assert!(on_grid(b, grid), "Center: baseline {b} on the grid {grid:?}");
-    assert!(lower(b, band_top), "Center: the line's band {band_top}..{b} is not in the lower full-width part");
+    assert!(b <= 100.0 + 1e-6 || lower(b, band_top), "Center: the line's band {band_top}..{b} reaches into the narrow part");
 }
 
 /// A corner radius leaves a Cap Height first line where it sits in a rectangular frame, with Top
@@ -5200,7 +5200,8 @@ fn cap_height_and_x_height_first_baselines_use_the_fonts_cap_and_x_heights() {
     // The minimum offset still wins when it is larger.
     assert!(close(at(FirstBaseline::CapHeight, 12.0), top + 12.0));
     assert!(close(at(FirstBaseline::XHeight, 5.0), top + 6.0));
-    // Vertical scale and a raised baseline count, as for the ascent.
+    // Vertical scale counts, as for the ascent; a raised baseline doesn't (InDesign keeps the
+    // line where it is, in every first baseline mode).
     let (mut d, sid, fid) = doc_with("Hxg Hxg", Rect::new(36.0, 36.0, 300.0, 300.0), ParaAttrs::default());
     let st = d.story_mut(sid).unwrap();
     st.format_chars(0..7, |f| {
@@ -5213,9 +5214,9 @@ fn cap_height_and_x_height_first_baselines_use_the_fonts_cap_and_x_heights() {
     tf.options.inset = [4.0, 0.0, 0.0, 0.0];
     tf.options.first_baseline = FirstBaseline::CapHeight;
     let first = |d: &Document| compose_story(d, sid, &ComposeOptions::default()).frames[0].lines[0].baseline;
-    assert!(close(first(&d), top + 15.0 + 1.0), "{}", first(&d));
+    assert!(close(first(&d), top + 15.0), "{}", first(&d));
     d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.first_baseline = FirstBaseline::XHeight;
-    assert!(close(first(&d), top + 9.0 + 1.0), "{}", first(&d));
+    assert!(close(first(&d), top + 9.0), "{}", first(&d));
 }
 
 #[test]

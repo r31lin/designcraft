@@ -532,6 +532,9 @@ fn import_interchange(s: &mut Session, bytes: Vec<u8>, package: Option<&std::pat
         None => (None, 0, Vec::new()),
     };
     warnings.extend(font_warnings);
+    // With the document's fonts loaded: auto-size frames whose text no longer fits them grow, as
+    // InDesign keeps them fitted.
+    crate::autosize::grow_to_fit(&mut d);
     warnings.extend(super::style::grep_style_warnings(&d));
     let warning_items: Vec<Value> = warnings.iter().map(|w| warning_item(&d, &story_ids, w).map_or(Value::Null, |i| json!(i.0))).collect();
     // Never save over the .idml or .indd with the native format: the document starts unsaved.

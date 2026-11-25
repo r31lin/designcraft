@@ -57,6 +57,23 @@ pub fn fit(d: &mut Document, mut todo: Vec<(ItemId, StoryId)>) -> bool {
     changed
 }
 
+/// Widen or heighten the auto-size frames of a document just read whose text needs more room than
+/// the frame it was saved with. InDesign keeps such a frame fitted to its text as InDesign sets it;
+/// set here the same text can come out a hair wider, and a frame that fitted its one line exactly
+/// would break it and push the rest out. Frames whose text fits keep the size they were saved
+/// with. Returns how many frames grew.
+pub fn grow_to_fit(d: &mut Document) -> usize {
+    let mut grown = 0;
+    for (fid, sid) in candidates(d, None) {
+        let Some(cur) = d.item(fid).map(Item::inner_bounds) else { continue };
+        let Some(to) = fitted(d, fid, sid) else { continue };
+        if (to.width() > cur.width() + EPS || to.height() > cur.height() + EPS) && resize(d, fid, to) {
+            grown += 1;
+        }
+    }
+    grown
+}
+
 /// Auto-size frames (id, story) whose story, styles or item changed since `before` (all of them
 /// without it).
 pub fn candidates(d: &Document, before: Option<&Document>) -> Vec<(ItemId, StoryId)> {

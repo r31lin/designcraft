@@ -4814,7 +4814,10 @@ fn line_metrics(
     for g in src {
         let align = reference.map_or(0.0, |r| cjk_alignment_shift(g, r));
         let shift = g.shift + align;
-        let up = shift.max(0.0);
+        // Text raised by a baseline shift or as a superscript doesn't lower its line: the first
+        // baseline stays an unshifted ascent under the top inset and a table row keeps its
+        // height, as InDesign sets them (the raised glyphs may reach out of the frame or cell).
+        let up = align.max(0.0);
         asc = asc.max(g.ascent + up);
         // A list's bullet or number doesn't raise the Ascent offset: only the line's own text does.
         if !g.list_label {
@@ -6383,8 +6386,11 @@ fn vertical_justify(
                 let room = most_room(if center { 2.0 * space } else { space });
                 // The last baseline stays above the bottom of the text, and the rows above it fit.
                 let most = (space / inc + 1e-9).floor().min((room / unit + 1e-9).floor()).max(0.0);
-                // Bottom and Justify take the lowest grid line, Center the one nearest the middle.
-                let target = if center { (space / 2.0 / inc).round().min(most) } else { most };
+                // Bottom and Justify take the lowest grid line, Center the last one before the
+                // middle: the lines move down by the whole steps that fit in half the room, as
+                // InDesign sets them (a line 33.3 pt above the bottom on a 6.5 pt grid moves two
+                // steps, not the three that would be nearer the middle).
+                let target = if center { (space / 2.0 / inc + 1e-9).floor().min(most) } else { most };
                 // A shaped frame can narrow and widen again, so the target step may not fit: take
                 // the fitting step nearest it, up to `most` (the lower one on a tie, and no step
                 // when that is as near), and leave the lines in place when none within
