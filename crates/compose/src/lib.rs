@@ -3990,6 +3990,7 @@ fn spacing_for(pp: &ParaProps, base_size: f64, story: &Story, cjk: bool) -> Spac
         glyph_max: pp.glyph_scale_max.max(pp.glyph_scale_desired),
         hyphen_penalty: 50.0 + 450.0 * pp.hyph_weight,
         hyphen_limit: pp.hyph_limit,
+        hyph_last_word: pp.hyph_last_word,
         ragged_stretch: base_size * 2.0,
         // The zone is the Single-line Composer's (unjustified text only), as in InDesign: the
         // Paragraph Composer weighs every break of the paragraph instead.
@@ -6062,10 +6063,10 @@ fn hyphenation_points(
                 i = j.max(i + 1);
                 continue;
             }
-            // Do not hyphenate the paragraph's last word unless allowed.
-            let is_last_word = !pp.hyph_last_word && glyphs[j..].iter().all(|g| !g.is_letter());
+            // The paragraph's last word gets its points too: with Hyphenate Last Word off the
+            // breaker leaves them out when a line can hold the word (`Spacing::hyph_last_word`).
             let lang = foreign.iter().find(|(r, _)| r.contains(&a)).map_or(Some(hyphen::Lang::English), |(_, l)| *l);
-            if !is_last_word && let Some(lang) = lang {
+            if let Some(lang) = lang {
                 let user = (!exceptions.is_empty()).then(|| exceptions.get(&word.to_lowercase())).flatten();
                 let cached;
                 let pts: &[usize] = match user {

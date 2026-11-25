@@ -10991,3 +10991,26 @@ fn a_cross_reference_page_number_reserves_one_more_figure_when_lines_break() {
     // With room for one more figure (under 0.7 em here) it stays on one line.
     assert_eq!(compose(true, natural + 9.0).0, 1);
 }
+
+/// Hyphenate Last Word off keeps a paragraph's last word whole where a line can hold it, and
+/// hyphenates it all the same where none can (a long word alone in a narrow column or table
+/// cell), as InDesign does: otherwise the word, and the rest of the text, is overset.
+#[test]
+fn the_last_word_is_hyphenated_when_no_line_holds_it() {
+    let para = ParaAttrs { hyph_last_word: Some(false), hyphenate: Some(true), ..Default::default() };
+    let lines_in = |text: &str, width: f64| {
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 400.0), para.clone());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        (cs.frames[0].lines.len(), cs.overset_at)
+    };
+    // A column narrower than the word: it is broken at its hyphenation points and all of it is set.
+    let (lines, overset) = lines_in("extraordinarily", 45.0);
+    assert!(lines > 1 && overset.is_none(), "{lines} lines, overset {overset:?}");
+    // A column that holds it: one line, whole.
+    assert_eq!(lines_in("extraordinarily", 300.0), (1, None));
+    // With words before it the last word still goes whole to the next line where it fits there.
+    let (d, sid, _) = doc_with("an extraordinarily", Rect::new(0.0, 0.0, 95.0, 400.0), para.clone());
+    let cs = compose_story(&d, sid, &ComposeOptions::default());
+    assert_eq!(cs.frames[0].lines.len(), 2, "the last word moves down whole");
+    assert!(cs.frames[0].lines.iter().all(|l| !l.hyphenated), "no hyphen in a last word that fits a line");
+}

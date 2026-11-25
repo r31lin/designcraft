@@ -59,6 +59,10 @@ pub struct Spacing {
     /// A word wider than every line may break between any two characters. Off in table cells:
     /// InDesign never breaks inside such a word, the cell's text is overset from it on.
     pub emergency_breaks: bool,
+    /// Hyphenate Last Word. Off: the paragraph's last word is kept whole, unless no line can
+    /// hold it (InDesign then hyphenates it all the same, rather than leave it overset: a long
+    /// word alone in a narrow table cell).
+    pub hyph_last_word: bool,
     /// The paragraph has CJK text, so the 禁則 priority biases its breaks. A Latin paragraph's
     /// breaks are left alone by the (default) push-in-first policy.
     pub kinsoku_cjk: bool,
@@ -79,6 +83,7 @@ impl Default for Spacing {
             glyph_max: 1.0,
             hyphen_penalty: 275.0,
             hyphen_limit: 3,
+            hyph_last_word: true,
             ragged_stretch: 24.0,
             hyph_zone: 0.0,
             optical: false,
@@ -553,15 +558,38 @@ struct Node {
 }
 
 /// Knuth–Plass total-fit line breaking. `width(line)` gives each line's measure.
+/// The hyphenation points without those in the paragraph's last word, when Hyphenate Last Word
+/// is off and some line (`widest`) can hold that word whole; `None` when the points stand as
+/// they are.
+fn without_last_word_hyphens(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, widest: f64) -> Option<Vec<bool>> {
+    if sp.hyph_last_word {
+        return None;
+    }
+    let end = glyphs.iter().rposition(Glyph::is_letter)? + 1;
+    let start = glyphs.get(..end)?.iter().rposition(|g| !(g.is_letter() || g.len == 0 || g.ch == SOFT_HYPHEN)).map_or(0, |i| i + 1);
+    if !hyph_after.get(start..end)?.iter().any(|&h| h) {
+        return None;
+    }
+    let word: f64 = glyphs.get(start..end)?.iter().map(|g| g.adv).sum();
+    if word > widest + FIT_EPS {
+        return None;
+    }
+    let mut kept = hyph_after.to_vec();
+    kept.get_mut(start..end)?.fill(false);
+    Some(kept)
+}
+
 pub fn knuth_plass(glyphs: &[Glyph], hyph_after: &[bool], sp: &Spacing, width: &dyn Fn(usize) -> f64) -> Vec<Break> {
     if glyphs.is_empty() {
         return vec![Break { start: 0, end: 0, next: 0, hyphen: false, forced: true }];
     }
-    let (mut items, mut ig) = items(glyphs, hyph_after, &[], sp);
     // A word gets emergency breaks only when no line could hold it: beside a wrap object some
     // lines are slivers much narrower than the measure, and a word that fits a full line goes
     // there instead of being split.
     let widest = (0..=glyphs.len().min(64)).map(width).fold(1.0, f64::max);
+    let whole_last_word = without_last_word_hyphens(glyphs, hyph_after, sp, widest);
+    let hyph_after = whole_last_word.as_deref().unwrap_or(hyph_after);
+    let (mut items, mut ig) = items(glyphs, hyph_after, &[], sp);
     if sp.emergency_breaks
         && let Some(emergency_after) = overlong_words(&items, &ig, glyphs, widest)
     {
@@ -956,6 +984,9 @@ pub fn greedy(
     tab: &dyn Fn(usize, f64, usize) -> f64,
 ) -> Vec<Break> {
     let n = glyphs.len();
+    let widest = (0..=n.min(64)).map(width).fold(1.0, f64::max);
+    let whole_last_word = without_last_word_hyphens(glyphs, hyph_after, sp, widest);
+    let hyph_after = whole_last_word.as_deref().unwrap_or(hyph_after);
     let mut out = Vec::new();
     let mut start = 0;
     let mut line = 0;
