@@ -54,10 +54,7 @@ impl<'a> Ex<'a> {
         root.push(crate::xml::from_craft(craft_idml::model::NumberingListValues::default_list().to_el()));
         root.push(crate::xml::from_craft(craft_idml::designmap_include("Preferences", "Resources/Preferences.xml")));
         for c in &d.conditions {
-            root.push(crate::xml::from_craft(
-                craft_idml::model::ConditionValues { self_id: None, name: Some(c.name.clone()), indicator_rgb: Some(c.color), visible: c.visible }
-                    .to_el(),
-            ));
+            root.push(condition_el(c));
         }
         // Variables InDesign's cross-reference page/chapter blocks rely on.
         for tv in craft_idml::model::default_xref_text_variables() {
@@ -248,6 +245,24 @@ fn mojikumi_table_el(t: &designcraft_doc::cjk::MojikumiTable) -> El {
 }
 
 /// A `Layer` element with its colour property.
+/// A condition. The indicator color goes into `<Properties>` as a list of three doubles, as InDesign
+/// writes it: craft-idml's `ConditionValues::to_el` (at the pinned revision) writes it as an
+/// `IndicatorColor="r g b"` attribute, which InDesign rejects with "Invalid parameter" on opening.
+fn condition_el(c: &designcraft_doc::Condition) -> El {
+    let mut el = crate::xml::from_craft(
+        craft_idml::model::ConditionValues { self_id: None, name: Some(c.name.clone()), indicator_rgb: Some(c.color), visible: c.visible }.to_el(),
+    );
+    el.attrs.retain(|(k, _)| k != "IndicatorColor");
+    if el.find("Properties").is_none() {
+        let mut color = El::new("IndicatorColor").attr("type", "list");
+        for v in c.color {
+            color.push(El::new("ListItem").attr("type", "double").text(v.to_string()));
+        }
+        el.children.insert(0, crate::xml::Node::El(El::new("Properties").child(color)));
+    }
+    el
+}
+
 fn layer_el(l: &designcraft_doc::Layer) -> El {
     let color = match names::layer_color_out(l.color) {
         Some(n) => craft_idml::model::LayerColorValue::Named(n),
@@ -345,5 +360,16 @@ mod tests {
     #[test]
     fn xref_format_well_formed_keeps_custom_text() {
         assert_eq!(custom_text("p <pageNum /> of <chapNum />"), "p  of ");
+    }
+
+    /// InDesign rejects `IndicatorColor="r g b"` ("Invalid parameter" per condition on opening).
+    #[test]
+    fn condition_indicator_color_is_a_properties_list() {
+        let el = condition_el(&designcraft_doc::Condition { name: "NEU".into(), color: [10, 20, 30], visible: true });
+        assert_eq!(el.get("IndicatorColor"), None);
+        let color = el.find("Properties").and_then(|p| p.find("IndicatorColor")).expect("Properties/IndicatorColor");
+        assert_eq!(color.get("type"), Some("list"));
+        let items: Vec<String> = color.find_all("ListItem").map(|i| i.text_content()).collect();
+        assert_eq!(items, ["10", "20", "30"]);
     }
 }

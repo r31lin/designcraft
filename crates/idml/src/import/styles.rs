@@ -42,8 +42,19 @@ impl<'r> Importer<'r> {
         for e in top.iter().filter(|node| node.kind == TopKind::Condition).map(top_el) {
             let values = craft_idml::model::ConditionValues::from_el(&crate::xml::to_craft(&e));
             let (Some(id), Some(name)) = (values.self_id, values.name) else { continue };
+            // InDesign writes the color as `<Properties><IndicatorColor type="list">`, which craft-idml's
+            // `ConditionValues::from_el` (at the pinned revision) does not read.
+            let listed = e.find("Properties").and_then(|p| p.find("IndicatorColor")).filter(|p| p.get("type") == Some("list")).and_then(|p| {
+                let v: Vec<u8> = p
+                    .find_all("ListItem")
+                    .filter_map(|i| i.text_content().trim().parse::<f64>().ok())
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(0.0, 255.0) as u8)
+                    .collect();
+                (v.len() == 3).then(|| [v[0], v[1], v[2]])
+            });
             // Keep the app's UI default for unrecognized/named IDML indicator colors.
-            let color = values.indicator_rgb.unwrap_or([79, 153, 255]);
+            let color = values.indicator_rgb.or(listed).unwrap_or([79, 153, 255]);
             self.condition_names.insert(id, name.clone());
             self.conditions.push(designcraft_doc::Condition { name, color, visible: values.visible });
         }
