@@ -228,26 +228,13 @@ impl Story {
 impl crate::Document {
     /// The numbering of list `name` after the stories before `sid` (page order), so `sid`'s
     /// numbering carries on; a fresh count for lists that don't continue across stories.
+    /// Composing many stories? Build [`Document::number_starts`](crate::Document::number_starts)
+    /// once instead.
     pub fn list_start(&self, sid: StoryId, name: &str) -> crate::ListCounter {
-        let mut n = crate::ListCounter::default();
         if !self.settings.lists.iter().any(|l| l.name == name && l.continue_across_stories) {
-            return n;
+            return crate::ListCounter::default();
         }
-        let Some(me) = self.story(sid) else { return n };
-        let key = self.story_order();
-        let mine = key(me);
-        let mut before: Vec<((usize, u64), &Story)> =
-            self.stories.values().map(|s| (key(s), s.as_ref())).filter(|(k, st)| st.id != sid && *k < mine).collect();
-        before.sort_by_key(|(k, _)| *k);
-        for (_, st) in before {
-            for (p, r) in st.paras.iter().zip(st.para_ranges()) {
-                let (pp, _) = self.styles.resolve_para(p);
-                if pp.list_type == crate::ListType::Numbers && pp.list_name == name && !r.is_empty() {
-                    n.advance(&pp);
-                }
-            }
-        }
-        n
+        self.number_starts().list(sid, name)
     }
 
     /// Number of the first footnote of story `sid` when numbering runs through the document:
@@ -257,33 +244,7 @@ impl crate::Document {
         if o.restart != NoteRestart::Never {
             return o.start_at;
         }
-        let Some(me) = self.story(sid) else { return o.start_at };
-        let key = self.story_order();
-        let mine = key(me);
-        let before: usize = self.stories.values().filter(|st| st.id != sid && !st.notes.is_empty() && key(st) < mine).map(|st| st.notes.len()).sum();
-        o.start_at.saturating_add(before as u32)
-    }
-
-    /// The page order of stories: (page of the first frame, `usize::MAX` off the document pages;
-    /// story id). The pages of the stories' first frames are found in one pass over the spreads,
-    /// so ordering every story costs one walk instead of a search per story.
-    fn story_order(&self) -> impl Fn(&Story) -> (usize, u64) + '_ {
-        let firsts: std::collections::HashSet<crate::ItemId> = self.stories.values().filter_map(|s| s.frames.first().copied()).collect();
-        let mut pages = std::collections::HashMap::new();
-        // The first page of each spread, counted along (not summed again for every spread).
-        let mut first = 0;
-        for sp in &self.spreads {
-            for top in &sp.items {
-                // Every item is visited (frames can be nested in groups); only frames are measured.
-                top.walk(&mut |it: &crate::Item| {
-                    if firsts.contains(&it.id) {
-                        pages.insert(it.id, first + sp.page_at_x(it.bounds().center().x).unwrap_or(0));
-                    }
-                });
-            }
-            first += sp.pages.len();
-        }
-        move |st: &Story| (st.frames.first().and_then(|f| pages.get(f).copied()).unwrap_or(usize::MAX), st.id.0)
+        self.number_starts().footnote(sid)
     }
 
     /// Absolute page an item sits on (its center), None on parent pages / pasteboard-only spreads.
@@ -291,7 +252,7 @@ impl crate::Document {
         let loc = self.find(id)?;
         let crate::SpreadRef::Doc(si) = loc.spread else { return None };
         let sp = self.spread(loc.spread)?;
-        let c = self.item(id)?.bounds().center();
+        let c = self.item_at(&loc)?.bounds().center();
         Some(self.first_page_of_spread(si) + sp.page_at_x(c.x).unwrap_or(0))
     }
 }
