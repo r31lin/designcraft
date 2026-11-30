@@ -76,10 +76,20 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     let composed = |r: usize, c: usize| designcraft_compose::table::find_cell(&cs, g.table, r, c).map(|(_, _, pc)| pc);
     // The least free width beside the table in the text columns it stands in.
     let room = cs.frames.iter().flat_map(|f| f.tables.iter()).filter(|f| f.table == g.table).map(|f| f.room).reduce(f64::min);
+    // Where the table stands: one entry per fragment, with its frame, the free width beside it there and how its
+    // columns were scaled to the text column it starts in (1: at their own widths).
+    let natural = t.width();
+    let fragments: Vec<Value> = cs
+        .frames
+        .iter()
+        .flat_map(|f| f.tables.iter().filter(|x| x.table == g.table).map(move |x| (f.frame, x)))
+        .map(|(frame, x)| json!({"frame": frame.0, "column": x.column, "room": x.room,
+            "scale": if natural > 0.0 { x.rect.width() / natural } else { 1.0 }}))
+        .collect();
     let mut out = json!({
         "story": g.story.0, "table": g.table, "anchor": st.doc.story(g.story).and_then(|x| x.table_anchor(g.table)),
         "rows": t.rows, "columns": t.columns, "headerRows": t.header_rows(), "footerRows": t.footer_rows(),
-        "options": t.options, "range": g.range, "style": t.style, "room": room,
+        "options": t.options, "range": g.range, "style": t.style, "room": room, "fragments": fragments,
     });
     if p.get("cells").and_then(Value::as_bool) != Some(false) {
         let owners = t.owners();
