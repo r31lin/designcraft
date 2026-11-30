@@ -192,17 +192,6 @@ fn scope_confirm_case(action: &str) {
     scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "change", "value": "blue"}));
     match action {
         "OK" => scope_click(&mut app, &ctx, screen, "OK"),
-        "Enter" => {
-            // The setup picked the scope from the Search picker, so a focused control holds the keys, and a focused picker or
-            // button takes Enter itself. The old window had no focused control: Enter with nothing focused is the dialog's OK.
-            unfocus(&mut app);
-            dialog_frame(
-                &mut app,
-                &ctx,
-                screen,
-                vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
-            );
-        }
         "control" => {
             assert_eq!(scope_control(&mut app, &ctx, "ui.dialog.confirm", json!({}))["count"], 2);
         }
@@ -628,10 +617,20 @@ fn find_scope_form_ok_consumes_retained_bounds() {
     scope_confirm_case("OK");
 }
 
-/// Successor of `find_scope_dialog_enter_consumes_retained_bounds`.
+/// Enter is Find Next within the retained bounds, as in InDesign: the dialog stays and nothing changes (its OK would
+/// change all).
 #[test]
-fn find_scope_form_enter_consumes_retained_bounds() {
-    scope_confirm_case("Enter");
+fn find_scope_form_enter_finds_next_within_retained_bounds() {
+    let (mut app, ctx, screen, sid) = scope_dialog();
+    scope_click(&mut app, &ctx, screen, "Find Next");
+    scope_selected(&app, sid, 0, 3);
+    scope_control(&mut app, &ctx, "ui.dialog.set", json!({"field": "change", "value": "blue"}));
+    unfocus(&mut app);
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    dialog_frame(&mut app, &ctx, screen, vec![enter]);
+    assert!(app.ui.dialog.is_some(), "Enter does not confirm Find/Change");
+    scope_selected(&app, sid, 4, 7);
+    assert_eq!(app.session.doc().unwrap().doc.story(sid).unwrap().text, "red red | red", "nothing changed");
 }
 
 /// Successor of `find_scope_dialog_control_confirm_consumes_retained_bounds`.

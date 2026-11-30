@@ -99,6 +99,13 @@ fn find_change(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog) -> Option<bool>
     None
 }
 
+/// Whether Enter was pressed for Find/Change itself in this pass: an Enter no field, picker or focused button of the
+/// form took, while the Format Settings are not open over it. It is Find Next (Find All in Object mode), as in InDesign,
+/// never OK, which changes all. Read after the fields are drawn, so a field has committed what was typed into it.
+fn take_enter(ui: &Ui, d: &Dialog) -> bool {
+    !ui.is_sizing_pass() && !d.fields.get(FORMAT_EDIT).is_some_and(Value::is_object) && craft_ui_widgets::runtime::keys::take_submit(ui.ctx())
+}
+
 /// Find/Change › Object: objects by fill and kind; change their fill.
 fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     let tr = |s: &str| crate::i18n::tr(lang, s).to_string();
@@ -136,8 +143,10 @@ fn object_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
     if !d.s("objKind").is_empty() {
         criteria["kind"] = json!(d.s("objKind"));
     }
+    let enter = take_enter(ui, d);
     Row::new().id_salt("find_objects_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find All")).id_salt("find_all_objects").show(ui).clicked() {
+        // Enter is Find All here, the search Object mode has.
+        if Button::new(tr("Find All")).id_salt("find_all_objects").show(ui).clicked() || enter {
             let found = app.run("find.objects", criteria.clone()).ok().and_then(|r| r["ids"].as_array().map(Vec::len)).unwrap_or(0);
             d.fields.insert("status".into(), json!(format!("{found} found")));
         }
@@ -203,8 +212,9 @@ fn text_page(app: &mut DesignApp, ui: &mut Ui, d: &mut Dialog, lang: &str) {
         Err(e) => e,
     };
     let mut status = None;
+    let enter = take_enter(ui, d);
     Row::new().id_salt("find_actions").show(ui, |ui, _| {
-        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() {
+        if Button::new(tr("Find Next")).id_salt("find_next").show(ui).clicked() || enter {
             let r = app.run("find.next", params.clone());
             status = Some(next_status(app, r));
         }

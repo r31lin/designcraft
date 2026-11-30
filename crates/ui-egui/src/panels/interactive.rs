@@ -96,7 +96,7 @@ mod framework {
     use craft_theme::Srgba;
     use craft_ui_widgets::buttons::{Button, Link};
     use craft_ui_widgets::choice::Checkbox;
-    use craft_ui_widgets::contract::{Bind, Props as _, Show as _, ShowContainer as _, Sizing};
+    use craft_ui_widgets::contract::{Bind, Props as _, Scroll, Show as _, ShowContainer as _, Sizing};
     use craft_ui_widgets::display::{Divider, Icon, Shade, Text};
     use craft_ui_widgets::layout_components::{Row, Stack};
     use craft_ui_widgets::primitives::{HAlign, IconSpec, Wrap};
@@ -314,6 +314,53 @@ mod framework {
         button.show(ui).clicked() && enabled
     }
 
+    /// How many cells of a frame's tables the Structure lists.
+    const STRUCTURE_CELLS_MAX: usize = 600;
+    /// The height the list of a frame's cells scrolls in.
+    const STRUCTURE_CELLS_ROOM: f32 = 260.0;
+
+    /// A Structure element's table cells (its ID, else column:row, and the start of its text), those of nested tables
+    /// indented: click one to select it (a nested one: the cell holding it) and go to the frame it is laid out in.
+    /// Read again when the document changes.
+    fn structure_cells(app: &mut DesignApp, ui: &mut egui::Ui, id: egui::Id, frame: u64, enabled: bool) {
+        let rev = app.session.active().map_or(0, |d| d.revision);
+        let cached: Option<(u64, std::sync::Arc<Value>)> = ui.data(|d| d.get_temp(id));
+        let cells = match cached {
+            Some((r, v)) if r == rev => v,
+            _ => {
+                let v = std::sync::Arc::new(app.session.execute("xml.cells", &json!({"id": frame})).unwrap_or_default());
+                ui.data_mut(|d| d.insert_temp(id, (rev, v.clone())));
+                v
+            }
+        };
+        let story = cells["story"].clone();
+        let list = cells["cells"].as_array().map(Vec::as_slice).unwrap_or_default();
+        let mut picked = None;
+        Stack::new().id_salt(("tags_structure_cells", frame)).fill_width().scroll(Scroll::vertical()).room_height(STRUCTURE_CELLS_ROOM).show(ui, |ui, _| {
+            for (at, c) in list.iter().take(STRUCTURE_CELLS_MAX).enumerate() {
+                let depth = c["depth"].as_u64().unwrap_or(0) as usize;
+                let name = match c["id"].as_str() {
+                    Some(id) => id.to_string(),
+                    None if depth == 0 => format!("{}:{}", c["col"], c["row"]),
+                    None => "·".into(),
+                };
+                let label = format!("{}{name}  {}", "\u{2003}".repeat(depth + 1), c["text"].as_str().unwrap_or(""));
+                if Link::new(label).id(id.with(("cell", at))).sizing(Sizing::FillWidth).enabled(enabled).show(ui).clicked() && enabled {
+                    picked = Some(c.clone());
+                }
+            }
+            if list.len() > STRUCTURE_CELLS_MAX {
+                let more = format!("… +{}", list.len() - STRUCTURE_CELLS_MAX);
+                Text::new(more).id_salt("tags_structure_cells_more").role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+            }
+        });
+        if let Some(c) = picked
+            && app.run("table.select", json!({"story": story, "table": c["table"], "row": c["row"], "col": c["col"]})).is_ok()
+        {
+            crate::canvas::go_to_item(app, designcraft_doc::ItemId(c["frame"].as_u64().unwrap_or(frame)));
+        }
+    }
+
     pub(super) fn tags(app: &mut DesignApp, ui: &mut egui::Ui) {
         let memory = ui.make_persistent_id("tags-workflow-current-draft");
         let snapshot = tags_identity(app);
@@ -396,6 +443,22 @@ mod framework {
                     let _ = if text_sel { app.run("xml.tagText", json!({"tag": null})) } else { app.run("xml.tag", json!({"tag": null})) };
                 }
             }
+            {
+                let label = tr(&lang, "Auto Tag Frames");
+                let tip = tr(&lang, "Tags every untagged text and graphic frame: by its name in the Layers panel, else text_1, image_1, …");
+                let enabled = editable && tags_identity(app) == snapshot && tags_editable(ui);
+                let clicked =
+                    Button::new(label).id(actions.with("auto-tag")).enabled(enabled).size(ControlSize::Sm).variant(Variant::SECONDARY).tooltip(tip).show(ui).clicked();
+                if clicked && enabled && tags_identity(app) == snapshot {
+                    match app.run("xml.autoTag", json!({})) {
+                        Ok(r) => {
+                            let report = super::auto_tag_report(&app.ui.language, &r);
+                            app.status(report);
+                        }
+                        Err(e) => app.status_error("Auto Tag Frames", e),
+                    }
+                }
+            }
             let markers = app.ui.tag_markers;
             let enabled = editable && tags_identity(app) == snapshot && tags_editable(ui);
             let out = Checkbox::new(Bind::given(markers)).id(root.with("markers")).label(tr(&lang, "Show Tag Markers")).enabled(enabled).show(ui);
@@ -414,6 +477,23 @@ mod framework {
                 .shade(Shade::Muted)
                 .show(ui);
             let structure_id = actions.with(("structure", structure.to_string()));
+            // The structure read from InDesign, indented by depth: click an element to go to its frame.
+            for (at, el) in structure["tree"].as_array().cloned().unwrap_or_default().into_iter().enumerate() {
+                let depth = el["depth"].as_u64().unwrap_or(0) as usize;
+                let text: String = el["text"].as_str().unwrap_or("").chars().take(40).collect();
+                let name = format!("{}<{}> {}", "\u{2003}".repeat(depth), el["tag"].as_str().unwrap_or(""), text);
+                let enabled = editable && tags_identity(app) == snapshot && tags_editable(ui);
+                let clicked = Link::new(name)
+                    .id(structure_id.with(("tree", at)))
+                    .wrap(Wrap::Wrap)
+                    .sizing(Sizing::FillWidth)
+                    .enabled(enabled && el["frame"].is_u64())
+                    .show(ui)
+                    .clicked();
+                if clicked && enabled && tags_identity(app) == snapshot {
+                    super::go_to_element(app, el["frame"].as_u64().unwrap_or(0));
+                }
+            }
             for el in structure["elements"].as_array().cloned().unwrap_or_default() {
                 let text: String = el["text"].as_str().unwrap_or("").chars().take(40).collect();
                 let painted = format!("<{}> {}", el["tag"].as_str().unwrap_or(""), text);
@@ -427,8 +507,28 @@ mod framework {
                     .enabled(enabled)
                     .show(ui)
                     .clicked();
+                // Click an element to select its frame and go to it; a frame with tables opens to its cells.
                 if clicked && enabled && tags_identity(app) == snapshot {
-                    let _ = app.run("selection.set", json!({"ids": [el["id"]]}));
+                    super::go_to_element(app, el["id"].as_u64().unwrap_or(0));
+                }
+                if el["tables"].as_u64().unwrap_or(0) > 0 {
+                    let frame = el["id"].as_u64().unwrap_or(0);
+                    let open_key = root.with(("structure-cells-open", frame));
+                    let open = ui.data(|d| d.get_temp::<bool>(open_key)).unwrap_or(false);
+                    let label = format!("{} {} (Object {})", if open { "▾" } else { "▸" }, tr(&lang, "Table Cells"), frame);
+                    let toggled = Button::new(label)
+                        .id(structure_id.with(("cells-toggle", frame)))
+                        .enabled(enabled)
+                        .size(ControlSize::Sm)
+                        .variant(Variant::GHOST)
+                        .show(ui)
+                        .clicked();
+                    if toggled && enabled {
+                        ui.data_mut(|d| d.insert_temp(open_key, !open));
+                    }
+                    if open {
+                        structure_cells(app, ui, structure_id.with(("cells", frame)), frame, enabled && tags_identity(app) == snapshot);
+                    }
                 }
             }
             // Validation results stay until the next validation or an explicit Load or Delete DTD.
@@ -653,6 +753,24 @@ pub fn track_changes(app: &mut DesignApp, ui: &mut egui::Ui) {
 #[path = "interactive_tests_b.rs"]
 mod framework_tests_b;
 
+
+/// Selects a Structure element's frame and scrolls to it.
+fn go_to_element(app: &mut DesignApp, id: u64) {
+    if app.run("selection.set", json!({"ids": [id]})).is_ok() {
+        crate::canvas::go_to_item(app, designcraft_doc::ItemId(id));
+    }
+}
+
+/// The status line for `xml.autoTag`'s result: how many frames it tagged.
+pub(crate) fn auto_tag_report(lang: &str, r: &Value) -> String {
+    let n = r["tagged"].as_array().map_or(0, Vec::len);
+    let what = if n == 0 {
+        crate::i18n::tr(lang, "no untagged frames").to_string()
+    } else {
+        crate::i18n::tr(lang, "{n} frames tagged").replace("{n}", &n.to_string())
+    };
+    format!("{}: {what}", crate::i18n::tr(lang, "Auto Tag Frames"))
+}
 
 /// File ▸ Import XML… and the Tags panel's button: asks for the XML file, imports it and says in
 /// the status line what was placed and what wasn't.
@@ -3712,6 +3830,43 @@ mod ui223_tags_xml_workflow_tests {
             assert!(!painted(&h).contains(m), "the original Load action clears results even when its real picker is cancelled");
         }
         no_replay(&mut h);
+    }
+
+    /// The Auto Tag Frames button tags the untagged frames (by name, else text_1, image_1, …) and says how many.
+    #[test]
+    fn auto_tag_frames_tags_the_untagged_frames_and_reports() {
+        let mut app = app();
+        let (_, head) = frame(&mut app, "Title", 72.0);
+        app.run("frame.create", json!({"rect":[72,300,300,100],"content":"graphic"})).unwrap();
+        app.run("object.rename", json!({"id": head.0, "name": "headline"})).unwrap();
+        let mut h = fixture(app);
+        click(&mut h, "Auto Tag Frames");
+        idle(&mut h, 2);
+        let structure = h.state_mut().app.session.execute("xml.structure", &json!({})).unwrap();
+        let tags: Vec<&str> = structure["elements"].as_array().unwrap().iter().filter_map(|e| e["tag"].as_str()).collect();
+        assert_eq!(tags, ["headline", "image_1"]);
+        assert_eq!(h.state().app.ui.status, "Auto Tag Frames: 2 frames tagged");
+        click(&mut h, "Auto Tag Frames");
+        idle(&mut h, 2);
+        assert_eq!(h.state().app.ui.status, "Auto Tag Frames: no untagged frames");
+        assert_eq!(auto_tag_report("de", &json!({"tagged": [1, 2, 3]})), "Rahmen automatisch taggen: 3 Rahmen getaggt");
+    }
+
+    /// A tagged frame with a table opens to its cells in the Structure; a click on one selects that cell.
+    #[test]
+    fn a_structure_element_with_a_table_lists_its_cells_and_selects_the_clicked_one() {
+        let mut app = app();
+        let (sid, id) = frame(&mut app, "", 72.0);
+        app.run("text.select", json!({"story": sid.0, "anchor": 0, "focus": 0})).unwrap();
+        app.run("table.insert", json!({"rows": 2, "cols": 2})).unwrap();
+        app.run("xml.tag", json!({"tag":"Body", "ids":[id.0]})).unwrap();
+        app.run("selection.set", json!({"ids":[id.0]})).unwrap();
+        let cells = app.session.execute("xml.cells", &json!({"id": id.0})).unwrap();
+        assert_eq!(cells["cells"].as_array().map(Vec::len), Some(4));
+        let mut h = fixture(app);
+        click(&mut h, &format!("▸ Table Cells (Object {})", id.0));
+        idle(&mut h, 2);
+        assert!(painted(&h).iter().any(|t| t.contains("0:0")), "the first cell is listed as column:row: {:?}", painted(&h));
     }
 
     #[test]

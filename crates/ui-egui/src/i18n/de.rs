@@ -1700,6 +1700,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     ("no untagged frames", "keine ungetaggten Rahmen"),
     ("{n} frames tagged", "{n} Rahmen getaggt"),
+    ("Table Cells", "Tabellenzellen"),
     ("Insert Anchored Object", "Verankertes Objekt einfügen"),
     ("Insert Cross-Reference", "Querverweis einfügen"),
     ("Insert Math Expression", "Mathematischen Ausdruck einfügen"),
