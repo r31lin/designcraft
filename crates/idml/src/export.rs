@@ -189,6 +189,13 @@ impl<'a> Ex<'a> {
         self.swatch_ids.get(name).cloned().unwrap_or_else(|| "Swatch/None".into())
     }
 
+    /// The tint an object carries on `swatch`. A tint swatch used at its own value is written as `-1`: InDesign
+    /// reads an explicit `100` there as 100 % of the base colour (a "Black 10%" cell fill turns solid black).
+    fn tint_s(&self, swatch: &str, tint: f32) -> String {
+        let own = matches!(self.d.swatch(swatch), Some(designcraft_color::Swatch { value: SwatchValue::Tint { .. }, .. }));
+        if own && tint >= 0.9995 { "-1".into() } else { common::pct(tint as f64) }
+    }
+
     fn build(&mut self) -> Vec<(String, Vec<u8>)> {
         let d = self.d;
         let mut parts = Vec::new();

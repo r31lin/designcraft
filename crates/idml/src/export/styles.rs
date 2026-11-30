@@ -120,7 +120,7 @@ impl<'a> Ex<'a> {
             }
             if let Some(f) = &os.fill {
                 el.set("FillColor", self.sw(&f.swatch));
-                el.set("FillTint", pct(f.tint as f64));
+                el.set("FillTint", self.tint_s(&f.swatch, f.tint));
             }
             if let Some(s) = &os.stroke {
                 self.stroke_attrs(&mut el, s);
@@ -253,7 +253,10 @@ impl<'a> Ex<'a> {
                 name: Some(names::style_name_out(names::CELL_BUILTINS, &cs.name)),
                 based_on: (base != designcraft_doc::NO_CELL_STYLE).then(|| names::style_self("CellStyle", names::CELL_BUILTINS, base)),
                 fill: cs.fill.as_deref().map(|f| self.sw(f)),
-                fill_tint: cs.fill_tint.map(|t| f64::from(t) * 100.0),
+                fill_tint: cs.fill_tint.map(|t| {
+                    let own = cs.fill.as_deref().is_some_and(|f| self.tint_s(f, t) == "-1");
+                    if own { -1.0 } else { f64::from(t) * 100.0 }
+                }),
                 insets,
                 vertical_justification: cs.vj.map(|vj| names::vj_out(vj).into()),
                 first_baseline: cs.first_baseline.map(|fb| names::first_baseline_out(fb).into()),
@@ -415,7 +418,7 @@ impl<'a> Ex<'a> {
     pub(super) fn stroke_attrs(&self, el: &mut El, s: &designcraft_doc::Stroke) {
         el.set("StrokeColor", self.sw(&s.swatch));
         el.set("StrokeWeight", num(if s.is_none() { 0.0 } else { s.weight }));
-        el.set("StrokeTint", pct(s.tint as f64));
+        el.set("StrokeTint", self.tint_s(&s.swatch, s.tint));
         el.set("StrokeType", names::stroke_type_out(&s.kind));
         el.set("StrokeAlignment", names::stroke_align_out(s.align));
         el.set("EndCap", names::cap_out(s.cap));

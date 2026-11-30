@@ -1,4 +1,4 @@
-use super::common::{affine_s, bool_s, pct, uid, with_props};
+use super::common::{affine_s, bool_s, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
 impl<'a> Ex<'a> {
@@ -62,7 +62,7 @@ impl<'a> Ex<'a> {
         el.set("AppliedObjectStyle", names::style_self("ObjectStyle", OBJECT_BUILTINS, os));
         el.set("ItemTransform", affine_s(xf));
         el.set("FillColor", self.sw(&it.fill.swatch));
-        el.set("FillTint", pct(it.fill.tint as f64));
+        el.set("FillTint", self.tint_s(&it.fill.swatch, it.fill.tint));
         el.set("OverprintFill", bool_s(it.fill.overprint));
         if let Some([x0, y0, x1, y1]) = it.fill.gradient_vector {
             // Gradient Swatch tool vector: start, length and angle in the item's space.
@@ -326,7 +326,7 @@ impl<'a> Ex<'a> {
             && let Some(id) = self.swatch_ids.get(&g.fill.swatch)
         {
             el.set("FillColor", id.clone());
-            el.set("FillTint", pct(g.fill.tint as f64));
+            el.set("FillTint", self.tint_s(&g.fill.swatch, g.fill.tint));
         }
         let wanted = !data.is_empty() && embedding;
         // An image with no link of its own has nowhere else to live, so it is always embedded

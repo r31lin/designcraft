@@ -1119,6 +1119,21 @@ fn small_doc() -> Document {
     d
 }
 
+/// A tint swatch used at its own value: InDesign reads `FillTint="100"` there as 100 % of the base colour
+/// (a "Black 10%" fill turns solid black), so the tint goes out as `-1`; a plain colour keeps its percentage.
+#[test]
+fn tint_swatch_at_full_tint_exports_minus_one() {
+    let mut d = small_doc();
+    let lid = d.default_layer();
+    let id = designcraft_doc::ItemId(d.alloc());
+    let mut it = designcraft_doc::Item::new(id, lid, Shape::Oval, shapes::ellipse(Rect::new(10.0, 10.0, 20.0, 20.0)));
+    it.fill = Fill::swatch("Brand");
+    d.insert_item(SpreadRef::Doc(0), it, None).unwrap();
+    let spreads = zip_text(&export_idml(&d), "Spreads/");
+    assert!(spreads.contains(r#"FillColor="Tint/Brand 30" FillTint="-1""#), "{spreads}");
+    assert!(spreads.contains(r#"FillColor="Color/Brand" FillTint="100""#), "{spreads}");
+}
+
 #[test]
 fn round_trips_small_document() {
     let d = small_doc();

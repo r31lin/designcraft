@@ -26,13 +26,13 @@ impl<'a> Ex<'a> {
             el.set("FillColor", self.sw(v));
         }
         if let Some(v) = a.fill_tint {
-            el.set("FillTint", pct(v as f64));
+            el.set("FillTint", match &a.fill { Some(s) => self.tint_s(s, v), None => pct(v as f64) });
         }
         if let Some(v) = &a.stroke {
             el.set("StrokeColor", self.sw(v));
         }
         if let Some(v) = a.stroke_tint {
-            el.set("StrokeTint", pct(v as f64));
+            el.set("StrokeTint", match &a.stroke { Some(s) => self.tint_s(s, v), None => pct(v as f64) });
         }
         if let Some(v) = a.stroke_weight {
             el.set("StrokeWeight", num(v));
