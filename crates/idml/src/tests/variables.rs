@@ -76,6 +76,38 @@ fn shown(d: &Document, text: &str) -> (Vec<u32>, Vec<u32>) {
 }
 
 #[test]
+fn a_custom_variables_contents_are_read_from_and_written_as_a_property() {
+    // As InDesign writes them.
+    let variables = VARIABLES.replace(
+        r#"<CustomTextVariablePreference Contents="First edition" />"#,
+        r#"<CustomTextVariablePreference><Properties><Contents type="string">First edition</Contents></Properties></CustomTextVariablePreference>"#,
+    );
+    let map = DESIGNMAP.replacen(
+        "
+  <idPkg:Story",
+        &variables,
+        1,
+    );
+    let bytes = zip_files(&[
+        ("designmap.xml", &map),
+        ("META-INF/metadata.xml", XMP),
+        ("Resources/Graphic.xml", GRAPHIC),
+        ("Resources/Styles.xml", STYLES),
+        ("Resources/Preferences.xml", PREFS),
+        ("MasterSpreads/MasterSpread_m1.xml", MASTER),
+        ("Spreads/Spread_sp1.xml", SPREAD),
+        ("Stories/Story_s1.xml", STORY),
+    ]);
+    let d = import_idml_with(&bytes, &|_| None).unwrap();
+    let edition = |d: &Document| d.text_variables[d.variable("Edition").unwrap()].kind.clone();
+    assert_eq!(edition(&d), VarKind::Custom { text: "First edition".into() });
+    let out = export_idml(&d);
+    let designmap = zip_text(&out, "designmap.xml");
+    assert!(designmap.contains(r#"<Contents type="string">First edition</Contents>"#), "{designmap}");
+    assert_eq!(edition(&import_idml(&out).unwrap()), VarKind::Custom { text: "First edition".into() });
+}
+
+#[test]
 fn text_variables_show_their_values_and_round_trip() {
     let map = DESIGNMAP.replacen("\n  <idPkg:Story", VARIABLES, 1);
     let bytes = zip_files(&[

@@ -537,6 +537,24 @@ mod selection_mixed_tests {
     }
 
     #[test]
+    fn story_get_reports_the_room_a_break_leaves_in_its_column() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        // One line, then a column break: the rest of the 200 pt column stays empty.
+        let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 300], "content": "text", "text": "one\u{E002}\ntwo"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        let got = s.execute("story.get", &json!({"story": sid})).unwrap();
+        let col = &got["columns"][0];
+        assert_eq!(col["break"], json!({"at": 3, "kind": "column"}), "{got}");
+        assert!(col["free"].as_f64().unwrap() > 170.0 && col["free"].as_f64().unwrap() < 200.0, "{got}");
+        // Without the break both lines stand in the column and nothing ends it early.
+        s.execute("story.replaceRange", &json!({"story": sid, "start": 3, "end": 6, "text": ""})).unwrap();
+        let got = s.execute("story.get", &json!({"story": sid})).unwrap();
+        assert_eq!(got["columns"][0]["break"], json!(null), "{got}");
+        assert_eq!(got["columns"].as_array().unwrap().len(), 1, "{got}");
+    }
+
+    #[test]
     fn inspect_reports_the_undo_depth() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();

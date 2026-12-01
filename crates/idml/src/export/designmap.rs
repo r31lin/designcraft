@@ -318,7 +318,19 @@ fn text_variable_el(v: &designcraft_doc::vars::TextVariable) -> El {
             settings: settings.clone(),
         },
     };
-    crate::xml::from_craft(TextVariableValues { self_id: None, name: v.name.clone(), before: v.before.clone(), after: v.after.clone(), kind }.to_el())
+    let mut el = crate::xml::from_craft(
+        TextVariableValues { self_id: None, name: v.name.clone(), before: v.before.clone(), after: v.after.clone(), kind }.to_el(),
+    );
+    // A custom variable's contents as InDesign writes them: a property, not an attribute.
+    if let Some(pref) = el.find_mut("CustomTextVariablePreference")
+        && let Some(i) = pref.attrs.iter().position(|(k, _)| k == "Contents")
+    {
+        let (_, text) = pref.attrs.remove(i);
+        let mut props = El::new("Properties");
+        props.push(El::new("Contents").attr("type", "string").text(text));
+        pref.push(props);
+    }
+    el
 }
 
 impl Ex<'_> {

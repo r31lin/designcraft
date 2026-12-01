@@ -207,7 +207,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(query "story.get", "Get Story", [], None, "{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits), oversetChars (how many characters that leaves, as preflight reports them) tooWide (the [start, end] byte ranges of lines wider than their column: text that may not break – No Break, a word that cannot be hyphenated – set past the frame edge, where InDesign would push it into the overset) and splitWords (the [start, end] byte ranges of words wider than their column that were split between two letters with no hyphen: InDesign never splits them, there the story is overset from such a word on)", has_doc, |s, p| {
+        cmd!(query "story.get", "Get Story", [], None, "{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits), oversetChars (how many characters that leaves, as preflight reports them) tooWide (the [start, end] byte ranges of lines wider than their column: text that may not break – No Break, a word that cannot be hyphenated – set past the frame edge, where InDesign would push it into the overset) splitWords (the [start, end] byte ranges of words wider than their column that were split between two letters with no hyphen: InDesign never splits them, there the story is overset from such a word on) tablesOut (how many table fragments are wider than their column) and columns (each column with text: {frame, column, width, height, free: the room in points left below its last line or table, above its footnotes, skipped: the height of the frame's later columns a break left empty, break: {at: byte offset, kind: column|frame|page|oddPage|evenPage} when a break character ends the column, else null})", has_doc, |s, p| {
             let st = s.doc()?;
             let sid = validated_story_of(s, p, "story.get")?.ok_or_else(|| bad("story.get", "no story"))?;
             let mut v = st.doc.story_summary(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
@@ -228,6 +228,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect::<Vec<_>>()
             );
             v["splitWords"] = json!(split_words(st.doc.stories.get(&sid).map_or("", |story| story.text.as_str()), &cs));
+            // table fragments that stick out of their column: a table that ran on into a narrower one
+            v["tablesOut"] = json!(cs.frames.iter().flat_map(|f| f.tables.iter()).filter(|t| t.room < -0.5).count());
+            v["columns"] = json!(column_ends(st.doc.stories.get(&sid).map_or("", |story| story.text.as_str()), &cs));
             Ok(v)
         }),
         cmd!("type.fillWithPlaceholder", "Fill with Placeholder Text", ["Type"], None, "{frame?, story?}", has_text_or_frames, fill_placeholder),
@@ -470,6 +473,59 @@ pub fn specs() -> Vec<CommandSpec> {
 /// word wider than its column, split between two letters. InDesign never does that – the story is
 /// overset from such a word on –, so a caller that must agree with it reads these as overset.
 /// Scripts set without spaces between words (CJK, Thai, …) break anywhere and are left out.
+/// Each column of the story's frames that has text: the room left below its last line or table
+/// (above the footnotes at its foot), and the break character that ended it, if one did. A break
+/// that leaves much room is where a translation's layout has a hole the source's had not.
+fn column_ends(text: &str, cs: &compose::ComposedStory) -> Vec<Value> {
+    let mut out = Vec::new();
+    for f in &cs.frames {
+        for (ci, col) in f.columns.iter().enumerate() {
+            let ci = ci as u32;
+            let Some(last) = f.lines.iter().rfind(|l| l.column == ci) else { continue };
+            let lines = f.lines.iter().filter(|l| l.column == ci && !l.glyphs.is_empty()).map(|l| l.baseline + l.descent);
+            let tables = f.tables.iter().filter(|t| t.column == ci).map(|t| t.rect.y1);
+            let used = lines.chain(tables).fold(col.y0, f64::max);
+            let foot = f.notes.iter().filter(|n| n.column == ci).map(|n| n.rect.y0).fold(col.y1, f64::min);
+            // the break is its paragraph's last character: the last of the column's last line, or
+            // (a table's line) the one after it
+            let kind = |c: char| match c {
+                designcraft_doc::story::COLUMN_BREAK => "column",
+                designcraft_doc::story::FRAME_BREAK => "frame",
+                designcraft_doc::story::PAGE_BREAK => "page",
+                designcraft_doc::story::ODD_PAGE_BREAK => "oddPage",
+                _ => "evenPage",
+            };
+            let end = last.range.end;
+            let inside = text.get(last.range.clone()).and_then(|t| t.char_indices().next_back());
+            let after = text.get(end..).and_then(|t| t.chars().next());
+            let brk = match (inside, after) {
+                (Some((i, c)), _) if designcraft_doc::story::is_break_char(c) => Some(json!({"at": last.range.start + i, "kind": kind(c)})),
+                (_, Some(c)) if designcraft_doc::story::is_break_char(c) => Some(json!({"at": end, "kind": kind(c)})),
+                _ => None,
+            };
+            // the columns of the frame a frame or page break passes over
+            let skipped: f64 = f
+                .columns
+                .iter()
+                .enumerate()
+                .skip(ci as usize + 1)
+                .filter(|&(i, _)| !f.lines.iter().any(|l| l.column == i as u32))
+                .map(|(_, c)| c.y1 - c.y0)
+                .sum();
+            out.push(json!({
+                "frame": f.frame.0,
+                "column": ci,
+                "width": col.x1 - col.x0,
+                "height": col.y1 - col.y0,
+                "free": (foot - used).max(0.0),
+                "skipped": if brk.is_some() { skipped } else { 0.0 },
+                "break": brk,
+            }));
+        }
+    }
+    out
+}
+
 fn split_words(text: &str, cs: &compose::ComposedStory) -> Vec<[usize; 2]> {
     let word = |c: char| c.is_alphanumeric() && ((c as u32) < 0x0E00 || (0x1E00..0x2000).contains(&(c as u32)));
     let mut out: Vec<[usize; 2]> = Vec::new();
