@@ -386,6 +386,12 @@ pub struct TableOptions {
     pub borders: [Option<CellStroke>; 4],
     pub space_before: f64,
     pub space_after: f64,
+    /// The table stands in the paragraph of the table before it (InDesign: several tables in one
+    /// paragraph, no return between them): it follows that table at the paragraph's leading, the
+    /// tables' space before and after left out. Here each table is a paragraph of its own; IDML
+    /// import sets this and export writes the tables into one paragraph again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_paragraph: bool,
     /// Header rows repeat at the top of every text column / frame the table continues into.
     pub repeat_header: bool,
     pub repeat_footer: bool,
@@ -417,6 +423,7 @@ impl Default for TableOptions {
             borders: Default::default(),
             space_before: 4.0,
             space_after: -4.0,
+            same_paragraph: false,
             repeat_header: true,
             repeat_footer: true,
             alt_rows: None,

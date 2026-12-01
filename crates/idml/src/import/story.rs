@@ -533,8 +533,10 @@ fn plugin_attrs(c: &El) -> Option<Vec<(String, String)>> {
 
 impl StoryBuilder {
     /// A table gets an anchor paragraph of its own.
-    fn push_table(&mut self, t: Table, pf: &ParaFormat, cf: &CharFormat) {
+    fn push_table(&mut self, mut t: Table, pf: &ParaFormat, cf: &CharFormat) {
         let para_empty = self.text.rsplit('\n').next().is_none_or(str::is_empty);
+        // A table right after a table, with no return between them: one paragraph in the file.
+        t.options.same_paragraph = self.after_table.is_some() && self.text.ends_with(st::TABLE_ANCHOR);
         // A table that follows text in its paragraph gets a break the file doesn't have.
         self.table_breaks.push((t.id, !para_empty, false));
         if !para_empty {

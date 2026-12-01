@@ -718,6 +718,55 @@ const ODD_PAGE_BREAK_STORY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
   </Story>
 </idPkg:Story>"#;
 
+/// InDesign: two tables and a column break in one paragraph – no return between the tables, the
+/// break's `Br` ends the paragraph.
+const TABLES_AND_BREAK_STORY: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging" DOMVersion="16.0">
+  <Story Self="s1">
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Table Self="ta" HeaderRowCount="0" FooterRowCount="0" BodyRowCount="1" ColumnCount="1"><Row Self="ra" Name="0"/><Column Self="ca" Name="0" SingleColumnWidth="100"/><Cell Self="cea" Name="0:0"/></Table><Table Self="tb" HeaderRowCount="0" FooterRowCount="0" BodyRowCount="1" ColumnCount="1"><Row Self="rb" Name="0"/><Column Self="cb" Name="0" SingleColumnWidth="100"/><Cell Self="ceb" Name="0:0"/></Table></CharacterStyleRange>
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]" ParagraphBreakType="NextColumn"><Br/></CharacterStyleRange>
+    </ParagraphStyleRange>
+    <ParagraphStyleRange AppliedParagraphStyle="ParagraphStyle/$ID/NormalParagraphStyle">
+      <CharacterStyleRange AppliedCharacterStyle="CharacterStyle/$ID/[No character style]"><Content>after</Content></CharacterStyleRange>
+    </ParagraphStyleRange>
+  </Story>
+</idPkg:Story>"#;
+
+#[test]
+fn tables_and_a_break_in_one_paragraph_are_written_as_one_paragraph_again() {
+    let d = import_idml_with(&fixture_with_story(TABLES_AND_BREAK_STORY), &|_| None).unwrap();
+    let story = d.stories.values().next().unwrap();
+    // Here each table and the break stand in a paragraph of their own …
+    assert_eq!(
+        story.text,
+        format!(
+            "{0}
+{0}
+{1}
+after",
+            st::TABLE_ANCHOR,
+            st::COLUMN_BREAK
+        )
+    );
+    let tables: Vec<bool> = (0..story.paras.len()).filter_map(|i| story.para_table(i)).map(|t| t.options.same_paragraph).collect();
+    assert_eq!(tables, [false, true], "the second table stands in the first one's paragraph");
+    // … and the file gets one paragraph back: written as three, InDesign sets the tables their
+    // spaces apart and the break on an empty line of its own.
+    let out = export_idml(&d);
+    let back = import_idml(&out).unwrap();
+    let again = back.stories.values().next().unwrap();
+    assert_eq!(again.text, story.text);
+    assert_eq!((0..again.paras.len()).filter_map(|i| again.para_table(i)).map(|t| t.options.same_paragraph).collect::<Vec<_>>(), [false, true]);
+    let xml = zip_text(&out, "Stories/");
+    // No return between the two tables, and one `Br` – the break's – after the second.
+    let (t1, t2) = (xml.find("<Table ").unwrap(), xml.rfind("<Table ").unwrap());
+    assert!(t1 < t2 && !xml[t1..t2].contains("<Br"), "{xml}");
+    let tail = &xml[xml.rfind("</Table>").unwrap()..];
+    assert_eq!(tail.matches("<Br").count(), 1, "{tail}");
+    assert!(tail.find(r#"ParagraphBreakType="NextColumn""#).unwrap() < tail.find("<Br").unwrap(), "{tail}");
+}
+
 #[test]
 fn odd_page_break_ends_its_paragraph_and_keeps_its_parity() {
     let mut d = import_idml_with(&fixture_with_story(ODD_PAGE_BREAK_STORY), &|_| None).unwrap();

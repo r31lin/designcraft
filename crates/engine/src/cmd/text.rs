@@ -207,7 +207,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
             }
         ),
-        cmd!(query "story.get", "Get Story", [], None, "{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits), oversetChars (how many characters that leaves, as preflight reports them) and tooWide (the [start, end] byte ranges of lines wider than their column: text that may not break – No Break, a word that cannot be hyphenated – set past the frame edge, where InDesign would push it into the overset)", has_doc, |s, p| {
+        cmd!(query "story.get", "Get Story", [], None, "{story? | frame?} → text, frames, paragraphs, vertical, lines, overset (the UTF-8 byte offset into `text` where it stops fitting its frames, not a character index, null when it all fits), oversetChars (how many characters that leaves, as preflight reports them) tooWide (the [start, end] byte ranges of lines wider than their column: text that may not break – No Break, a word that cannot be hyphenated – set past the frame edge, where InDesign would push it into the overset) and splitWords (the [start, end] byte ranges of words wider than their column that were split between two letters with no hyphen: InDesign never splits them, there the story is overset from such a word on)", has_doc, |s, p| {
             let st = s.doc()?;
             let sid = validated_story_of(s, p, "story.get")?.ok_or_else(|| bad("story.get", "no story"))?;
             let mut v = st.doc.story_summary(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
@@ -227,6 +227,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     .map(|l| [l.range.start, l.range.end])
                     .collect::<Vec<_>>()
             );
+            v["splitWords"] = json!(split_words(st.doc.stories.get(&sid).map_or("", |story| story.text.as_str()), &cs));
             Ok(v)
         }),
         cmd!("type.fillWithPlaceholder", "Fill with Placeholder Text", ["Type"], None, "{frame?, story?}", has_text_or_frames, fill_placeholder),
@@ -463,6 +464,28 @@ pub fn specs() -> Vec<CommandSpec> {
             set_features
         ),
     ]
+}
+
+/// The words of `text` a line ends inside with no hyphen (`[start, end]` byte ranges, each once): a
+/// word wider than its column, split between two letters. InDesign never does that – the story is
+/// overset from such a word on –, so a caller that must agree with it reads these as overset.
+/// Scripts set without spaces between words (CJK, Thai, …) break anywhere and are left out.
+fn split_words(text: &str, cs: &compose::ComposedStory) -> Vec<[usize; 2]> {
+    let word = |c: char| c.is_alphanumeric() && ((c as u32) < 0x0E00 || (0x1E00..0x2000).contains(&(c as u32)));
+    let mut out: Vec<[usize; 2]> = Vec::new();
+    for l in cs.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| !l.hyphenated && !l.last_in_para) {
+        let at = l.range.end;
+        let (Some(before), Some(after)) = (text.get(..at), text.get(at..)) else { continue };
+        if !before.chars().next_back().is_some_and(word) || !after.chars().next().is_some_and(word) {
+            continue;
+        }
+        let start = before.char_indices().rev().take_while(|&(_, c)| word(c)).last().map_or(at, |(i, _)| i);
+        let end = at + after.char_indices().find(|&(_, c)| !word(c)).map_or(after.len(), |(i, _)| i);
+        if out.last() != Some(&[start, end]) {
+            out.push([start, end]);
+        }
+    }
+    out
 }
 
 /// Sets the alignment of the paragraphs a formatting command targets (`None` removes the

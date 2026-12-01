@@ -2718,6 +2718,7 @@ fn place_paragraph_lines(shared: PlacementShared<'_, '_>, paragraph: ParagraphLi
             let ft = &mut out.frames[cur.fi];
             place_sub_objects(story, ft, sub_objects, ft.lines.len() - 1, line_glyphs, base_chars.size);
             cur.last_baseline = Some(baseline);
+            cur.table_pull = 0.0;
             cur.last_reference = reference;
             cur.aki_below = (model == designcraft_doc::cjk::LeadingModel::AkiBelow).then_some(lead);
             cur.last_descent = desc;
@@ -3201,6 +3202,8 @@ fn finish_paragraph(input: ParagraphFinishInput<'_>) -> ParagraphFinish {
                     }
                 }
                 cur.last_baseline = Some(baseline);
+                cur.table_pull = 0.0;
+                cur.table_pull = 0.0;
                 cur.last_descent = descent;
             }
         }
@@ -3257,6 +3260,8 @@ fn compose_run(
         last_reference: 0.0,
         aki_below: None,
         pending: 0.0,
+        table_pull: 0.0,
+        same_para_lead: None,
         pi: 0,
         band: Band::default(),
         limits: Rc::default(),
@@ -3384,10 +3389,34 @@ fn compose_run(
         // A break character that ends the previous paragraph sends this one on, like a start option.
         // Deleted paragraphs in between don't count, nor does a deleted or hidden break.
         let after_break = previous_visible_break(doc, story, &para_ranges, &deleted, pi);
+        // A break alone in the paragraph after a table: in InDesign it ends the table's own
+        // paragraph (its files hold the table and the break in one paragraph) and stands on the
+        // table's line, so it takes no line here either – set as a line of its own below a table
+        // that fills its column, it went to the next column and sent the text one further.
+        if pi > 0
+            && story.para_table(pi - 1).is_some()
+            && !deleted.get(pi - 1).copied().unwrap_or(false)
+            && after_break.is_none()
+            && story.text.get(prange.clone()).is_some_and(|t| {
+                let mut cs = t.chars().filter(|&c| c != '\n');
+                cs.next().is_some_and(story::is_break_char) && cs.next().is_none()
+            })
+        {
+            info.push(deleted_paragraph_info(&info, &cur));
+            pi += 1;
+            continue;
+        }
         if let Some(t) = story.para_table(pi) {
             span_paras[pi] = spans_columns(&pp);
             let start = after_break.unwrap_or(pp.start_paragraph);
             let anchor = prange.start + story.text[prange.clone()].find(story::TABLE_ANCHOR).unwrap_or(0);
+            cur.same_para_lead = (t.options.same_paragraph && pi > 0 && story.para_table(pi - 1).is_some() && after_break.is_none()).then(|| {
+                let chars = doc.styles.resolve_char(&base_chars, story.char_format_at(anchor));
+                match chars.leading {
+                    designcraft_doc::Leading::Auto => chars.size * pp.auto_leading,
+                    designcraft_doc::Leading::Points(v) => v,
+                }
+            });
             match place_table_paragraph(TableParagraphInput {
                 doc,
                 table: t,
@@ -3586,6 +3615,8 @@ fn compose_run(
                 }
                 cur.col = 0;
                 cur.last_baseline = Some(baseline);
+                cur.table_pull = 0.0;
+                cur.table_pull = 0.0;
                 cur.last_descent = descent;
                 text_above = multi;
             } else if cur.col != 0 {
@@ -4361,6 +4392,13 @@ struct Cursor {
     aki_below: Option<f64>,
     /// Space before/after waiting to be added to the next line.
     pending: f64,
+    /// The negative space after of the table right above: it pulls a text line that follows up
+    /// (InDesign sets that line's baseline at table bottom + leading + space after + space before),
+    /// while a table that follows ignores it. Zero once a line or table is placed.
+    table_pull: f64,
+    /// Set for a table that stands in the paragraph of the table right above it: the paragraph's
+    /// leading, which is all that separates the two (taken when the table is placed).
+    same_para_lead: Option<f64>,
     /// The paragraph being laid.
     pi: usize,
     /// The band of columns the cursor is in.
@@ -4631,6 +4669,7 @@ impl Cursor {
         self.last_reference = r.last_reference;
         self.aki_below = r.aki_below;
         self.pending = r.pending;
+        self.table_pull = 0.0;
     }
     /// Within a split block, the next sub-column when there's one to go to.
     fn can_next_sub(&self) -> bool {
@@ -4662,6 +4701,7 @@ impl Cursor {
                 self.pending = 0.0;
             }
         }
+        self.table_pull = 0.0;
     }
     /// Move on as a paragraph start option (or a break character) asks.
     fn start(&mut self, start: StartParagraph, cols: &[Vec<Rect>], frames: &[FrameSpec], doc: &Document) {
@@ -4718,7 +4758,7 @@ impl Cursor {
     /// `tops`.
     fn next_baseline(&self, f: &FrameSpec, col: Rect, lead: f64, asc: f64, tops: Tops, _pp: &ParaProps) -> f64 {
         match self.last_baseline {
-            Some(b) => b + lead + self.pending,
+            Some(b) => b + lead + self.pending + self.table_pull,
             None => col.y0 + first_baseline_offset(f, lead, asc, tops),
         }
     }

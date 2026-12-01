@@ -519,6 +519,24 @@ mod selection_mixed_tests {
     }
 
     #[test]
+    fn story_get_reports_words_split_because_they_are_wider_than_their_column() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        // "NOWY" at 20 pt is wider than the 30 pt frame: it is set on several lines, split between letters.
+        let r = s.execute("frame.create", &json!({"rect": [100, 100, 130, 300], "content": "text", "text": "a NOWY b"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 8})).unwrap();
+        s.execute("type.char", &json!({"attrs": {"size": 20}})).unwrap();
+        s.execute("type.para", &json!({"attrs": {"hyphenate": false}})).unwrap();
+        let got = s.execute("story.get", &json!({"story": sid})).unwrap();
+        assert_eq!(got["splitWords"], json!([[2, 6]]), "{got}");
+        // Wide enough for the word: nothing is split.
+        let id = r["id"].as_u64().unwrap();
+        s.execute("transform.resize", &json!({"from": [100, 100, 130, 300], "to": [100, 100, 300, 300], "ids": [id]})).unwrap();
+        assert_eq!(s.execute("story.get", &json!({"story": sid})).unwrap()["splitWords"], json!([]));
+    }
+
+    #[test]
     fn inspect_reports_the_undo_depth() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();

@@ -35,6 +35,7 @@ struct Mark {
     last_reference: f64,
     aki_below: Option<f64>,
     pending: f64,
+    table_pull: f64,
     band: Band,
     grid_next: Option<(f64, f64)>,
     list_counter: ListCounter,
@@ -76,6 +77,7 @@ impl Mark {
             last_reference: c.last_reference,
             aki_below: c.aki_below,
             pending: c.pending,
+            table_pull: c.table_pull,
             band: c.band,
             grid_next: c.grid_next,
             list_counter: snap.list_counter.clone(),
@@ -94,6 +96,8 @@ impl Mark {
             last_reference: self.last_reference,
             aki_below: self.aki_below,
             pending: self.pending,
+            table_pull: self.table_pull,
+            same_para_lead: None,
             pi,
             band: self.band,
             limits: Rc::default(),
@@ -120,6 +124,7 @@ impl Mark {
             && self.last_reference.to_bits() == other.last_reference.to_bits()
             && bits(self.aki_below) == bits(other.aki_below)
             && self.pending.to_bits() == other.pending.to_bits()
+            && self.table_pull.to_bits() == other.table_pull.to_bits()
             && a.para == b.para
             && a.line0 == b.line0
             && above_bits(a.above) == above_bits(b.above)

@@ -262,7 +262,16 @@ impl<'a> Ex<'a> {
         // The runs and the marker offsets, once: each paragraph (and each marker) searched them from the start.
         let runs: Vec<(std::ops::Range<usize>, &CharFormat)> = s.runs().collect();
         let marks = Marks::of(s);
-        ranges.into_iter().enumerate().map(|(pi, r)| self.story_para(s, pi, r, pi + 1 == n, &runs, &marks)).collect()
+        let mut paras: Vec<El> = ranges.into_iter().enumerate().map(|(pi, r)| self.story_para(s, pi, r, pi + 1 == n, &runs, &marks)).collect();
+        // Tables that stand in the paragraph of the table before them go back into it, last first.
+        for pi in (1..paras.len()).rev() {
+            if s.para_table(pi).is_some_and(|t| t.options.same_paragraph) && s.para_table(pi - 1).is_some() {
+                let next = paras.remove(pi);
+                join_paragraph(&mut paras[pi - 1], next);
+            }
+        }
+        join_breaks_after_tables(&mut paras);
+        paras
     }
 
     fn paragraph_runs(
@@ -685,4 +694,52 @@ impl Marks {
             xref: at(designcraft_doc::XREF_MARK),
         }
     }
+}
+
+/// The element children of `el` other than its `Properties`.
+fn content_els(el: &El) -> impl Iterator<Item = &El> {
+    el.elements().filter(|c| c.name != "Properties")
+}
+
+/// A column, frame or page break right after a table ends the table's own paragraph in InDesign:
+/// its files hold the table and the break's `Br` in one `ParagraphStyleRange`, set on one line.
+/// Here the table stands alone in its paragraph and the break in the next one, which – written
+/// as two paragraphs – InDesign sets with an empty line for the break below the table: a column
+/// filled by a tall table then has no room for it, and the break sends the text a column too far.
+/// So a paragraph holding only a break joins the table paragraph before it.
+fn join_breaks_after_tables(paras: &mut Vec<El>) {
+    let table_para = |p: &El| {
+        let inner: Vec<&El> = content_els(p).flat_map(content_els).collect();
+        matches!(inner.split_last(), Some((b, tables)) if b.name == "Br" && !tables.is_empty() && tables.iter().all(|t| t.name == "Table"))
+            && content_els(p).all(|c| c.name == "CharacterStyleRange" && c.get("ParagraphBreakType").is_none())
+    };
+    let break_para = |p: &El| {
+        let mut ranges = content_els(p);
+        matches!((ranges.next(), ranges.next()), (Some(c), None) if c.name == "CharacterStyleRange" && c.get("ParagraphBreakType").is_some()
+            && { let mut inner = content_els(c); matches!((inner.next(), inner.next()), (Some(b), None) if b.name == "Br") })
+    };
+    let mut i = 0;
+    while i + 1 < paras.len() {
+        if !(table_para(&paras[i]) && break_para(&paras[i + 1])) {
+            i += 1;
+            continue;
+        }
+        let brk = paras.remove(i + 1);
+        join_paragraph(&mut paras[i], brk);
+        i += 1;
+    }
+}
+
+/// Appends the ranges of the paragraph `next` to `para`, whose own closing `Br` goes.
+fn join_paragraph(para: &mut El, next: El) {
+    for c in para.children.iter_mut().rev() {
+        if let Node::El(range) = c
+            && let Some(at) = range.children.iter().rposition(|n| matches!(n, Node::El(b) if b.name == "Br"))
+        {
+            range.children.remove(at);
+            break;
+        }
+    }
+    para.children.retain(|c| !matches!(c, Node::El(range) if range.name == "CharacterStyleRange" && content_els(range).next().is_none()));
+    para.children.extend(next.children.into_iter().filter(|c| matches!(c, Node::El(range) if range.name == "CharacterStyleRange")));
 }

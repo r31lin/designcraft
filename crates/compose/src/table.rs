@@ -1,6 +1,6 @@
 //! Table layout: a table anchored in a story is laid out at its anchor paragraph.
 //!
-//! Column widths are scaled down to fit the text column; each cell's story is composed into its
+//! Column widths are the table's own (a table wider than its text column stands out); each cell's story is composed into its
 //! cell (insets applied) with the regular composer; a row is as tall as its tallest single-row
 //! cell (or its fixed height); rows that don't fit continue in the next column / frame, repeating
 //! header (and footer) rows. Rows tied together by row spans never split.
@@ -213,8 +213,16 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (lef
     // Break), or an indent that leaves no room – ends the cell's text, as in InDesign: the rest is
     // overset in the cell and doesn't grow the row. Set past the cell edge and counted, such text
     // made rows taller than any frame, and the table went overset with the rest of its story.
+    // An inline object alone on its line is no such text: InDesign sets it however wide it is, it
+    // stands out of the cell and the row takes its height.
+    let object_alone = |range: &std::ops::Range<usize>| {
+        cell.text.text.get(range.clone()).is_some_and(|t| {
+            let mut content = t.chars().filter(|c| !c.is_whitespace());
+            content.next() == Some(designcraft_doc::OBJECT_MARK) && content.next().is_none()
+        })
+    };
     if let Some(frame) = cs.frames.first_mut()
-        && let Some(k) = frame.lines.iter().position(|l| l.end_x > l.x1 + CELL_FIT_EPS)
+        && let Some(k) = frame.lines.iter().position(|l| l.end_x > l.x1 + CELL_FIT_EPS && !object_alone(&l.range))
     {
         let at = frame.lines[k].range.start;
         frame.lines.truncate(k);
@@ -286,11 +294,12 @@ pub(crate) fn place_table(
         go_below_band(cur, out, pp);
     }
     let mut col = col_rect(cur);
-    // Column widths: scaled to fit the measure.
+    // Column widths are the table's own, as in InDesign: a table wider than the text column it
+    // starts in stands out of it. Scaled down to that column, its rows changed height (a 405 pt
+    // table with an 85 mm picture row fitted the rest of a 195 pt column at 48 %, where InDesign
+    // moves it on to the next frame, a full-width one), and everything after it moved.
     let avail = (col.width() - pp.left_indent - pp.right_indent).max(1.0);
-    let natural = table.width();
-    let k = if natural > avail && natural > 0.0 { avail / natural } else { 1.0 };
-    let widths: Vec<f64> = table.columns.iter().map(|c| c.width * k).collect();
+    let widths: Vec<f64> = table.columns.iter().map(|c| c.width).collect();
     let total_w: f64 = widths.iter().sum();
     let x_off = pp.left_indent
         + match pp.align {
@@ -381,13 +390,18 @@ pub(crate) fn place_table(
     // the first row lies above the table and half the heaviest bottom stroke of the last row
     // below it, and both take room in the column.
     let (half_top, half_bottom) = (outer_half_stroke(table, &owners, 0, 0), outer_half_stroke(table, &owners, nr - 1, 2));
-    let mut y = match cur.last_baseline {
+    let same_para_lead = cur.same_para_lead.take();
+    let mut y = match (cur.last_baseline, same_para_lead) {
+        // Measured in InDesign (four picture tables in one paragraph, 9.5 pt leading, space before
+        // 3 mm and after 2 mm): a table in the paragraph of the table above starts one leading
+        // below that table's last row; the tables' and the paragraph's spaces are left out.
+        (Some(b), Some(lead)) => b + lead - half_top,
         // As in InDesign, the table starts at the line above's baseline (its descenders hang
         // into the space before the table), not below them: after the space after the paragraph
         // above, its own paragraph's space before and the table's space before (a negative one
         // counts as none). A spanning table's paragraph space is added where it goes below the band.
-        Some(b) => b + cur.pending + if spans_in(cur) { 0.0 } else { pp.space_before } + o.space_before.max(0.0) + half_top,
-        None => col.y0 + half_top,
+        (Some(b), None) => b + cur.pending + if spans_in(cur) { 0.0 } else { pp.space_before } + o.space_before.max(0.0) + half_top,
+        (None, _) => col.y0 + half_top,
     };
     let mut frag_rows: Vec<(usize, f64, bool)> = Vec::new(); // (row, y, repeated)
     let mut first_frag = true;
@@ -480,8 +494,12 @@ pub(crate) fn place_table(
     emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, &layouts, &owners, cur, col, out);
     cur.last_baseline = Some(y + half_bottom);
     cur.last_descent = 0.0;
-    // As in InDesign, a negative space after doesn't pull the text below up into the table.
+    // As in InDesign, a negative space after pulls a text line that follows up towards the table
+    // (measured: its baseline is the table's bottom + leading + space after + its space before; a
+    // column's last line – a column break after a table as tall as the column – fits only so),
+    // but not a table that follows: between two tables it counts as none.
     cur.pending = o.space_after.max(0.0);
+    cur.table_pull = o.space_after.min(0.0);
     if spans_in(cur) {
         start_band_below(cur, out, pp, pi, y + half_bottom);
     }
@@ -1259,6 +1277,30 @@ mod height_tests {
         let one_line = measure(&text_cell("ab", 0.0), 22.0).content_h + 8.5;
         assert!(placed.rect.height() <= one_line + 0.01, "the row isn't grown for text past the cell edge");
         assert_eq!(placed.text.overset_at, Some(3));
+    }
+
+    #[test]
+    fn an_inline_object_wider_than_the_cell_is_set_and_gives_the_row_its_height() {
+        // A 12 × 30 pt picture in a 10 pt column (2 pt for text between the insets): InDesign sets
+        // it, standing out of the cell, and the row is as tall as the picture; the cell is not
+        // overset. Left unset, a page of such picture rows shrank to their minimum heights and the
+        // story needed pages fewer than in InDesign.
+        let mut cell = text_cell("", 0.0);
+        cell.text.insert_object(0, object(AnchorPosition::Inline { y_offset: 0.0 }));
+        let mut table = single_table(cell);
+        table.columns[0].width = 10.0;
+        let composed = compose_table(table, 200.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!(!placed.overset);
+        assert_eq!(placed.text.frames[0].objects.len(), 1);
+        assert!(placed.rect.height() >= 30.0, "the row holds the picture: {}", placed.rect.height());
+        // Text that cannot break is still overset, also next to a picture that fits.
+        let mut cell = text_cell("1234567890123456789012345", 0.0);
+        cell.text.insert_object(0, object(AnchorPosition::Inline { y_offset: 0.0 }));
+        let mut table = single_table(cell);
+        table.columns[0].width = 30.0;
+        let composed = compose_table(table, 200.0);
+        assert!(composed.frames[0].tables[0].cell(0, 0).unwrap().overset);
     }
 
     #[test]

@@ -2452,13 +2452,14 @@ fn a_table_starts_at_the_baseline_of_the_line_above() {
 }
 
 #[test]
-fn table_columns_scale_to_the_text_column() {
+fn a_table_wider_than_its_text_column_keeps_its_widths_and_stands_out() {
+    // As in InDesign: the columns are never scaled to the text column.
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 200.0, 1000.0), filled(2, 4, 0, 600.0));
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     let tf = &cs.frames[0].tables[0];
-    assert!((tf.rect.width() - 200.0).abs() < 1e-6, "{}", tf.rect.width());
-    assert!((tf.cell(0, 3).unwrap().rect.x1 - 200.0).abs() < 1e-6);
-    // A narrow table keeps its widths.
+    assert!((tf.rect.width() - 600.0).abs() < 1e-6, "{}", tf.rect.width());
+    assert!((tf.cell(0, 3).unwrap().rect.x1 - 600.0).abs() < 1e-6);
+    // A narrow table keeps its widths too.
     let (d, sid, _) = table_doc(Rect::new(0.0, 0.0, 400.0, 1000.0), filled(2, 2, 0, 100.0));
     let cs = compose_story(&d, sid, &ComposeOptions::default());
     assert!((cs.frames[0].tables[0].rect.width() - 100.0).abs() < 1e-6);
@@ -11003,6 +11004,90 @@ fn stacked_tables_keep_paragraph_space_and_half_their_outer_rules_apart() {
     // At the top of the frame only half the top rule is above the table.
     assert!((a.rect.y0 - 0.5).abs() < 1e-6, "{}", a.rect.y0);
     assert!((b.rect.y0 - a.rect.y1 - (1.0 + 5.0 + 4.0 + 0.5 + 0.5)).abs() < 1e-6, "{} below {}", b.rect.y0, a.rect.y1);
+}
+
+#[test]
+fn a_tables_negative_space_after_pulls_the_text_line_below_it_up() {
+    // Measured in InDesign (a 201 mm picture table, space after -4 pt, then a 9.5 pt line holding
+    // a column break, in a 208 mm column): the line's baseline is the table's bottom + leading +
+    // the table's space after + the line's space before. Without the pull the line – and its
+    // column break – went to the next column, and the text after it a column further.
+    let line_below = |space_after: f64| {
+        let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 400.0, 1000.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        let mut t = filled(1, 1, 0, 380.0);
+        t.options.space_after = space_after;
+        st.insert_table(0, t);
+        let end = st.text.len();
+        st.insert(
+            end, "
+below",
+        );
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        (ft.tables[0].rect.y1, ft.lines.iter().find(|l| !l.glyphs.is_empty() && l.baseline > ft.tables[0].rect.y1 - 6.0).map(|l| l.baseline).unwrap())
+    };
+    let (bottom, plain) = line_below(0.0);
+    let (bottom_neg, pulled) = line_below(-4.0);
+    let (_, pushed) = line_below(3.0);
+    assert!((bottom - bottom_neg).abs() < 1e-6);
+    assert!((plain - pulled - 4.0).abs() < 1e-6, "{plain} {pulled}");
+    assert!((pushed - plain - 3.0).abs() < 1e-6, "{plain} {pushed}");
+}
+
+#[test]
+fn a_break_alone_after_a_table_takes_no_line() {
+    // InDesign: the column break ends the table's own paragraph and stands on the table's line
+    // (measured: after a table as tall as its column the next heading starts the next column).
+    // Here the break is a paragraph of its own; set as a line, it found no room below such a
+    // table, went to the next column and sent the heading a column further.
+    let lines_after = |with_break: bool| {
+        let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 400.0, 1000.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        st.insert_table(0, filled(1, 1, 0, 380.0));
+        let end = st.text.trim_end_matches('\n').len();
+        let brk = if with_break { format!("\n{}", story::COLUMN_BREAK) } else { String::new() };
+        st.insert(end, &format!("{brk}\nbelow"));
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let below = d.story(sid).unwrap().text.find("below").unwrap();
+        (cs.frames[0].lines.iter().filter(|l| l.range.start < below).count(), cs.is_overset())
+    };
+    // One frame, one column: the lines before "below" are the same with the break – it adds none –
+    // and the break sends "below" out of the column.
+    let (plain, overset) = lines_after(false);
+    assert!(!overset);
+    assert_eq!(lines_after(true), (plain, true));
+}
+
+#[test]
+fn a_table_in_the_paragraph_of_the_table_above_follows_it_at_the_leading() {
+    // Measured in InDesign (four picture tables in one paragraph, 9.5 pt leading, table space
+    // before 3 mm and after 2 mm): each starts one leading below the last row of the one above.
+    let gap = |same: bool| {
+        let (mut d, sid, _) = doc_with("", Rect::new(0.0, 0.0, 400.0, 1000.0), ParaAttrs::default());
+        let st = d.story_mut(sid).unwrap();
+        let table = |id: u64, same: bool| {
+            let mut t = filled(1, 1, 0, 380.0);
+            t.options.space_before = 9.0;
+            t.options.space_after = 6.0;
+            t.options.same_paragraph = same;
+            t.id = id;
+            t
+        };
+        st.insert_table(0, table(77, false));
+        let after = st.para_ranges()[(0..st.paras.len()).find(|&i| st.para_table(i).is_some()).unwrap()].end + 1;
+        st.insert_table(after, table(78, same));
+        let len = st.text.len();
+        st.format_chars(0..len, |f| f.over.leading = Some(designcraft_doc::Leading::Points(9.5)));
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let ft = &cs.frames[0];
+        ft.tables[1].rect.y0 - ft.tables[0].rect.y1
+    };
+    assert!((gap(true) - 9.5).abs() < 1e-6, "{}", gap(true));
+    assert!(gap(false) > 15.0, "apart by the tables' spaces: {}", gap(false));
 }
 
 #[test]
