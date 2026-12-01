@@ -10,11 +10,16 @@ pub(super) fn set_row_height(s: &mut Session, p: &Value) -> Result<Value> {
         Some(o) => return Err(bad("table.setRowHeight", format!("unknown mode `{o}`"))),
         None => None,
     };
-    if h.is_none() && mode.is_none() {
+    // Keep Options › Keep with Next Row, the one row option without a command of its own.
+    let keep = p.get("keepWithNext").and_then(Value::as_bool);
+    if h.is_none() && mode.is_none() && keep.is_none() {
         return Err(bad("table.setRowHeight", "missing height"));
     }
     edit_table(s, &g, "table.setRowHeight", |t| {
         for row in &mut t.rows[g.range.r0..=g.range.r1] {
+            if let Some(k) = keep {
+                row.keep_with_next = k;
+            }
             if let Some(h) = h {
                 row.height = h;
             }

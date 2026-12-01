@@ -62,7 +62,16 @@ impl<'a> Ex<'a> {
                 Some(b) if ps.name != designcraft_doc::NO_PARA_STYLE => styles.resolve_para_style(b).0,
                 _ => designcraft_doc::ParaProps::default(),
             };
-            let pa = with_list_tab(pa, || (styles.resolve_para_style(&ps.name).0, parent_props));
+            let mut pa = with_list_tab(pa, || (styles.resolve_para_style(&ps.name).0, parent_props));
+            // A style that sets its own list level names its list too, though it inherits it: read
+            // from a file written here, InDesign put such styles (the level 2 and 3 headings) into
+            // the default list, away from their level 1 ("1.6" after "2").
+            if pa.list_level.is_some() && pa.list_name.is_none() {
+                let list = styles.resolve_para_style(&ps.name).0.list_name;
+                if !list.is_empty() {
+                    pa.list_name = Some(list);
+                }
+            }
             self.para_attrs(&mut el, &mut props, &pa, parent);
             self.char_attrs(&mut el, &mut props, &ca);
             let tag = styles.export_tag(&ps.name, false);
@@ -79,12 +88,6 @@ impl<'a> Ex<'a> {
 
         self.append_cell_styles(&mut root, &styles);
         self.append_table_styles(&mut root, &styles);
-        // Named numbered lists.
-        for l in &self.d.settings.lists {
-            root.push(crate::xml::from_craft(
-                craft_idml::model::NumberingListValues { name: l.name.clone(), continue_across_stories: l.continue_across_stories }.to_el(),
-            ));
-        }
 
         // Object styles.
         let mut og = craft_idml::model::StyleGroupWriter::new(craft_idml::model::StyleKind::Object, self.fresh());

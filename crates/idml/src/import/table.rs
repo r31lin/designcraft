@@ -1,5 +1,6 @@
 use super::values::tint;
 use super::{CellRange, El, Importer, RowHeightMode, StoryId, Table, names, swatch};
+use crate::xml::Node;
 
 /// Cells every table in one import may hold between them. A `Cell` carries a whole story, so
 /// it is 1,360 bytes: 400,000 of them is about 520 MB, which is the 512 MiB the package reader
@@ -175,7 +176,23 @@ impl<'r> Importer<'r> {
             let rs = span("RowSpan").min(nr - r);
             let cs = span("ColumnSpan").min(nc - c);
             let mut cell = t.cell(r, c).cloned().unwrap_or_default();
-            let cell_el = crate::xml::from_craft(model_cell.to_el());
+            let mut cell_el = crate::xml::from_craft(model_cell.to_el());
+            // A graphic cell (Convert Cell to Graphic Cell) holds its frame directly, not in text:
+            // read as a text cell it came out empty, the picture was gone from every file written
+            // here and its row lost the frame's height. The frame becomes an inline object in the
+            // cell's text – set and written like any picture anchored in a cell –, without the text
+            // insets a graphic cell does not have.
+            let graphic_cell = cell_el.get("CellType") == Some("GraphicTypeCell");
+            if graphic_cell {
+                let frame = |n: &Node| matches!(n, Node::El(c) if matches!(c.name.as_str(), "Rectangle" | "Oval" | "Polygon" | "GraphicLine" | "Group" | "TextFrame"));
+                let (frames, rest): (Vec<Node>, Vec<Node>) = std::mem::take(&mut cell_el.children).into_iter().partition(frame);
+                cell_el.children = rest;
+                if !frames.is_empty() {
+                    let mut range = El::new("CharacterStyleRange");
+                    range.children = frames;
+                    cell_el.push(El::new("ParagraphStyleRange").child(range));
+                }
+            }
             let cell_style =
                 model_cell.values.get("AppliedCellStyle").map(|r| self.cell_style_ref(r)).unwrap_or_else(|| designcraft_doc::NO_CELL_STYLE.into());
             if cell_style != designcraft_doc::NO_CELL_STYLE {
@@ -194,6 +211,9 @@ impl<'r> Importer<'r> {
                 p.1.push(designcraft_doc::CellAddr { table: id, row: r, col: c });
             }
             self.read_cell_attrs(&mut cell, &options, border_unset);
+            if graphic_cell {
+                cell.insets = [0.0; 4];
+            }
             if let Some(slot) = t.cell_mut(r, c) {
                 *slot = cell;
             }

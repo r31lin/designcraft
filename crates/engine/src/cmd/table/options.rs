@@ -84,7 +84,8 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
         .iter()
         .flat_map(|f| f.tables.iter().filter(|x| x.table == g.table).map(move |x| (f.frame, x)))
         .map(|(frame, x)| json!({"frame": frame.0, "column": x.column, "room": x.room,
-            "scale": if natural > 0.0 { x.rect.width() / natural } else { 1.0 }}))
+            "scale": if natural > 0.0 { x.rect.width() / natural } else { 1.0 },
+            "rows": x.rows.iter().map(|r| r.0).collect::<Vec<_>>()}))
         .collect();
     let mut out = json!({
         "story": g.story.0, "table": g.table, "anchor": st.doc.story(g.story).and_then(|x| x.table_anchor(g.table)),

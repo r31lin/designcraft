@@ -451,7 +451,13 @@ impl<'a> Ex<'a> {
             bullet_font_style: a.bullet_font_style.clone(),
         };
         for (key, value) in list.to_attrs() {
-            el.set(&key, value);
+            // The applied list is a property element in InDesign's files; as an attribute InDesign
+            // does not take it and the paragraph counts in the default list.
+            if key == "AppliedNumberingList" {
+                props.push(El::new("AppliedNumberingList").attr("type", "object").text(value));
+            } else {
+                el.set(&key, value);
+            }
         }
         props.extend(list.to_els().into_iter().map(crate::xml::from_craft));
     }

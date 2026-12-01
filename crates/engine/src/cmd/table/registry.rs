@@ -319,7 +319,7 @@ fn table_specs() -> Vec<CommandSpec> {
             "Row Height",
             [],
             None,
-            "{height, mode?: atLeast|exactly, story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
+            "{height?, mode?: atLeast|exactly, keepWithNext?: bool (Keep with Next Row; at least one of the three), story?, table?, rows?: [a, b] | row?, cols?: [a, b] | col? (the target cells; default: the selection)}",
             in_table,
             set_row_height
         ),

@@ -202,7 +202,10 @@ impl<'r> Importer<'r> {
             a.list_name = Some(if r.starts_with("$ID/") { String::new() } else { unescape_id(r) });
         }
         match list.numbering_continue {
-            Some(false) => a.start_at = Some(list.numbering_start_at.map(|value| value.max(1.0) as u32)),
+            // Continue off without a Start At of its own restarts at 1, InDesign's default (a list's first-item
+            // style is written so). Read as "no number", it meant continue: steps counted on through the whole
+            // document ("127."), and the export wrote Continue on for every such style.
+            Some(false) => a.start_at = Some(Some(list.numbering_start_at.map_or(1, |value| value.max(1.0) as u32))),
             Some(true) => a.start_at = Some(None),
             _ => {}
         }

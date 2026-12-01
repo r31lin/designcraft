@@ -52,6 +52,14 @@ impl<'a> Ex<'a> {
         root.push(crate::xml::from_craft(craft_idml::designmap_include("Fonts", "Resources/Fonts.xml")));
         root.push(crate::xml::from_craft(craft_idml::designmap_include("Styles", "Resources/Styles.xml")));
         root.push(crate::xml::from_craft(craft_idml::model::NumberingListValues::default_list().to_el()));
+        // Named numbered lists stand in the designmap, after the default list, as InDesign writes them:
+        // in Styles.xml InDesign does not find them, and every style of such a list counted in the default one
+        // (headings and list items together: "5.5" was followed by "8.1").
+        for l in &d.settings.lists {
+            root.push(crate::xml::from_craft(
+                craft_idml::model::NumberingListValues { name: l.name.clone(), continue_across_stories: l.continue_across_stories }.to_el(),
+            ));
+        }
         root.push(crate::xml::from_craft(craft_idml::designmap_include("Preferences", "Resources/Preferences.xml")));
         for c in &d.conditions {
             root.push(condition_el(c));
