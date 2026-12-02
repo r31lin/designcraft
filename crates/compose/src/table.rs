@@ -426,36 +426,44 @@ pub(crate) fn place_table(
     let mut loose = 0;
     let mut started = None;
     loop {
-        if r >= body_end {
-            break;
-        }
         let bottom = col.y1 - reserve;
-        let at_col_top = cur.last_baseline.is_none() && (top - col.y0 - half_top).abs() < 1e-6;
-        // A row its start option has just moved needs no further move.
-        forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| started != Some(r)));
-        let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
-        // Rows already stand in this column: a kept run that a later column or frame can hold moves
-        // on whole (measured in InDesign: 36 kept rows, 641 pt, left 353 pt of a 474 pt frame empty
-        // and went to the next, 692 pt). A run that starts the column keeps filling it, as before.
-        let fits_later = |h: f64| (body_placed > 0 || !at_col_top) && later_column_fits(cols, cur, sum(0, header) + h + footer_h);
-        let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, &mut loose, fits_later);
-        let gh = sum(r, ge);
-        let fits = y + gh + footer_h + half_bottom <= bottom + 0.01;
-        let first_at_top = body_placed == 0 && at_col_top && reserve == 0.0;
-        // As in InDesign, a row group that doesn't fit an empty column together with the header
-        // and footer rows moves on to a later column or frame that can hold it (a picture cell
-        // spanning 36 rows of a price table went into a frame 9 pt too short, its footer past the
-        // frame edge); only when no later one can is it set here, as before.
-        let moves_on = !fits && first_at_top && later_column_fits(cols, cur, sum(0, header) + gh + footer_h);
-        if forced.is_none() && (fits || (first_at_top && !moves_on)) {
-            if y + gh + footer_h > bottom + 0.01 && body_placed == 0 && at_col_top && y - half_top + gh > bottom + 0.01 {
-                // A row group taller than an empty column can never fit.
-                return false;
+        if r >= body_end {
+            // A table with no body rows still has to fit its header and footer rows inside the column.
+            if body_end > header || y - half_top + footer_h <= bottom + 0.01 {
+                break;
             }
-            place_rows(r..ge, &mut y, false, &mut frag_rows);
-            body_placed += 1;
-            r = ge;
-            continue;
+        } else {
+            let at_col_top = cur.last_baseline.is_none() && (top - col.y0 - half_top).abs() < 1e-6;
+            // A row its start option has just moved needs no further move.
+            forced = forced.or(row_start(table.rows[r].start, body_placed == 0 && at_col_top, cur, frames, doc).filter(|_| started != Some(r)));
+            let room = bottom - (col.y0 + if first_frag || o.repeat_header { sum(0, header) } else { 0.0 });
+            // Rows already stand in this column: a kept run that a later column or frame can hold moves
+            // on whole (measured in InDesign: 36 kept rows, 641 pt, left 353 pt of a 474 pt frame empty
+            // and went to the next, 692 pt). A run that starts the column keeps filling it, as before.
+            let fits_later = |h: f64| (body_placed > 0 || !at_col_top) && later_column_fits(cols, cur, sum(0, header) + h + footer_h);
+            let ge = next_group(&heights, r, (keep_end[r].min(body_end), group_end[r].min(body_end)), room - footer_h, &mut loose, fits_later);
+            let gh = sum(r, ge);
+            // A non-final fragment without repeating footers does not emit the footer rows;
+            // every other fragment must keep its footer rows inside the column too.
+            let need_footer = if o.repeat_footer || ge == body_end { footer_h } else { 0.0 };
+            let fits = y + gh + need_footer + half_bottom <= bottom + 0.01;
+            let first_at_top = body_placed == 0 && at_col_top && reserve == 0.0;
+            // As in InDesign, a row group that doesn't fit an empty column together with the header
+            // and footer rows moves on to a later column or frame that can hold it (a picture cell
+            // spanning 36 rows of a price table went into a frame 9 pt too short, its footer past the
+            // frame edge); only when no later one can is it set here, as before.
+            let moves_on = !fits && first_at_top && later_column_fits(cols, cur, sum(0, header) + gh + footer_h);
+            if forced.is_none() && (fits || (first_at_top && !moves_on)) {
+                if !fits && y - half_top + gh + need_footer > bottom + 0.01 {
+                    // Rows, with the footer rows they need, taller than an empty column can never
+                    // fit (only the outer rules' halves may lie past the column's edge).
+                    return false;
+                }
+                place_rows(r..ge, &mut y, false, &mut frag_rows);
+                body_placed += 1;
+                r = ge;
+                continue;
+            }
         }
         // Continue in the next column / frame.
         if body_placed > 0 {
@@ -648,6 +656,7 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
         frame.lines.truncate(keep);
         frame.objects.retain(|o| o.line < keep);
         frame.tables.retain(|table| table.line < keep);
+        frame.notes.retain(|note| keep > 0 && note.rect.y1 <= clip_height + 0.01);
         frame.range.end = frame.lines.last().map_or(frame.range.start, |l| l.range.end);
     }
     if let Some(at) = overset_at {
@@ -1633,6 +1642,134 @@ gyp",
         assert!((placed.rect.height() - 40.0).abs() < 1e-6);
         assert!(placed.overset);
         assert_eq!(placed.text.frames[0].lines.len(), 1, "only the lines that fit across 17.5 pt");
+    }
+
+    #[test]
+    fn footer_rows_never_overflow_the_frame() {
+        for repeat_footer in [false, true] {
+            // Single body row (70 pt) fits alone in a 100 pt frame, but body + footer (110 pt) does not.
+            let mut table = Table::new(77, 1, 1, 0, 1, 100.0);
+            table.options.repeat_footer = repeat_footer;
+            table.rows[0].mode = RowHeightMode::Exactly;
+            table.rows[0].height = 70.0;
+            table.rows[1].mode = RowHeightMode::Exactly;
+            table.rows[1].height = 40.0;
+            let composed = compose_table(table, 100.0);
+            assert!(composed.is_overset(), "repeat_footer={repeat_footer}: body+footer taller than frame must overset");
+            assert!(
+                composed.frames[0].tables.is_empty(),
+                "repeat_footer={repeat_footer}: must not emit rows past the frame bottom: {:?}",
+                composed.frames[0].tables.first().map(|t| t.rect)
+            );
+        }
+
+        // Multiple body rows with repeating footer: first body row fits alone, but adding the
+        // repeated footer exceeds the frame.
+        let mut table = Table::new(78, 2, 1, 0, 1, 100.0);
+        table.options.repeat_footer = true;
+        table.rows[0].mode = RowHeightMode::Exactly;
+        table.rows[0].height = 70.0;
+        table.rows[1].mode = RowHeightMode::Exactly;
+        table.rows[1].height = 70.0;
+        table.rows[2].mode = RowHeightMode::Exactly;
+        table.rows[2].height = 40.0;
+        let composed = compose_table(table, 100.0);
+        assert!(composed.is_overset());
+        assert!(
+            composed.frames[0].tables.is_empty(),
+            "repeating footer must not overflow the frame: {:?}",
+            composed.frames[0].tables.first().map(|t| t.rect)
+        );
+
+        // Threaded frames: when frame 0 is too short for body + footer, the table flows to frame 1.
+        let mut doc = Document::new(&NewDocument::default());
+        let layer = doc.default_layer();
+        let (f1, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 100.0), layer, "", ParaFormat::default()).unwrap();
+        let (f2, _) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 150.0, 200.0, 350.0), layer, "", ParaFormat::default()).unwrap();
+        doc.thread(f1, f2).unwrap();
+        let mut table = Table::new(79, 1, 1, 0, 1, 100.0);
+        table.rows[0].mode = RowHeightMode::Exactly;
+        table.rows[0].height = 70.0;
+        table.rows[1].mode = RowHeightMode::Exactly;
+        table.rows[1].height = 40.0;
+        doc.story_mut(sid).unwrap().insert_table(0, table);
+        let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+        assert!(!composed.is_overset());
+        assert!(composed.frames[0].tables.is_empty());
+        assert_eq!(composed.frames[1].tables.len(), 1);
+        assert!(composed.frames[1].tables[0].rect.y1 <= 350.0 + 0.01);
+
+        // Non-repeating footer: frame 0 takes a body row without reserving footer space, and
+        // frame 1 takes the final body row plus the footer.
+        let mut doc = Document::new(&NewDocument::default());
+        let layer = doc.default_layer();
+        let (f1, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 100.0), layer, "", ParaFormat::default()).unwrap();
+        let (f2, _) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 150.0, 200.0, 250.0), layer, "", ParaFormat::default()).unwrap();
+        doc.thread(f1, f2).unwrap();
+        let mut table = Table::new(80, 2, 1, 0, 1, 100.0);
+        table.options.repeat_footer = false;
+        table.rows[0].mode = RowHeightMode::Exactly;
+        table.rows[0].height = 70.0;
+        table.rows[1].mode = RowHeightMode::Exactly;
+        table.rows[1].height = 20.0;
+        table.rows[2].mode = RowHeightMode::Exactly;
+        table.rows[2].height = 30.0;
+        doc.story_mut(sid).unwrap().insert_table(0, table);
+        let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+        assert!(!composed.is_overset());
+        assert_eq!(composed.frames[0].tables.len(), 1);
+        assert!(composed.frames[0].tables[0].rect.y1 <= 100.0 + 0.01);
+        assert!(composed.frames[0].tables[0].cell(2, 0).is_none());
+        assert_eq!(composed.frames[1].tables.len(), 1);
+        assert!(composed.frames[1].tables[0].rect.y1 <= 250.0 + 0.01);
+        assert!(composed.frames[1].tables[0].cell(1, 0).is_some());
+        assert!(composed.frames[1].tables[0].cell(2, 0).is_some());
+    }
+
+    #[test]
+    fn header_and_footer_only_table_never_overflows_the_frame() {
+        let mut table = Table::new(81, 2, 1, 0, 0, 100.0);
+        table.rows[0].kind = designcraft_doc::RowKind::Header;
+        table.rows[0].mode = RowHeightMode::Exactly;
+        table.rows[0].height = 70.0;
+        table.rows[1].kind = designcraft_doc::RowKind::Footer;
+        table.rows[1].mode = RowHeightMode::Exactly;
+        table.rows[1].height = 50.0;
+
+        let composed = compose_table(table.clone(), 100.0);
+        assert!(composed.is_overset(), "header+footer table taller than frame must overset");
+        assert!(
+            composed.frames[0].tables.is_empty(),
+            "must not emit header/footer rows past the frame bottom: {:?}",
+            composed.frames[0].tables.first().map(|t| t.rect)
+        );
+
+        let mut doc = Document::new(&NewDocument::default());
+        let layer = doc.default_layer();
+        let (f1, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 100.0), layer, "", ParaFormat::default()).unwrap();
+        let (f2, _) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 150.0, 200.0, 350.0), layer, "", ParaFormat::default()).unwrap();
+        doc.thread(f1, f2).unwrap();
+        doc.story_mut(sid).unwrap().insert_table(0, table);
+        let composed = crate::compose_story(&doc, sid, &ComposeOptions::default());
+        assert!(!composed.is_overset());
+        assert!(composed.frames[0].tables.is_empty());
+        assert_eq!(composed.frames[1].tables.len(), 1);
+        assert!(composed.frames[1].tables[0].rect.y1 <= 350.0 + 0.01);
+    }
+
+    #[test]
+    fn overset_exact_cell_hides_overflowing_cell_footnotes() {
+        let mut cell = text_cell("Reference.", 4.0);
+        cell.text.insert_note(5, "Cell footnote that does not fit.", ParaFormat::default());
+        let full = measure(&cell, 92.0);
+        assert_eq!(full.text.frames[0].notes.len(), 1);
+        let mut table = single_table(cell);
+        table.rows[0].mode = RowHeightMode::Exactly;
+        table.rows[0].height = 24.0;
+        let composed = compose_table(table, 200.0);
+        let placed = composed.frames[0].tables[0].cell(0, 0).unwrap();
+        assert!(placed.overset);
+        assert!(placed.text.frames[0].notes.is_empty(), "overset cell footnote must not extend below the cell");
     }
 }
 
