@@ -1,4 +1,4 @@
-use super::common::{affine_s, bool_s, uid, with_props};
+use super::common::{affine_s, bool_s, color_percent, uid, with_props};
 use super::{Affine, ColumnsKind, Content, El, Ex, Item, Node, OBJECT_BUILTINS, PathData, Shape, TextFrameOptions, base64_encode, names, num, pt};
 
 impl<'a> Ex<'a> {
@@ -436,7 +436,7 @@ pub(super) fn text_frame_pref(o: &TextFrameOptions, rule_color: &str) -> El {
             no_line_breaks: o.auto_size_no_line_breaks,
             column_rule_override: o.column_rule,
             column_rule_width: Some(o.column_rule_weight),
-            column_rule_tint: Some(f64::from(o.column_rule_tint) * 100.0),
+            column_rule_tint: Some(color_percent(o.column_rule_tint)),
             column_rule_offset: Some(o.column_rule_offset),
             column_rule_top_inset: Some(o.column_rule_top_inset),
             column_rule_bottom_inset: Some(o.column_rule_bottom_inset),

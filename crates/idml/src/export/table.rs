@@ -1,4 +1,4 @@
-use super::common::{bool_s, pct, uid};
+use super::common::{bool_s, tint_value, uid};
 use super::{Affine, CharFormat, Content, El, Ex, Item, ParaFormat, Shape, names, num};
 
 impl<'a> Ex<'a> {
@@ -9,7 +9,7 @@ impl<'a> Ex<'a> {
         el.set(&format!("{prefix}StrokeType"), names::stroke_type_out(&s.kind));
         if s.gap_color != designcraft_color::swatch::NONE || s.gap_tint != 1.0 {
             el.set(&format!("{prefix}StrokeGapColor"), self.sw(&s.gap_color));
-            el.set(&format!("{prefix}StrokeGapTint"), pct(s.gap_tint as f64));
+            el.set(&format!("{prefix}StrokeGapTint"), tint_value(s.gap_tint));
         }
     }
 

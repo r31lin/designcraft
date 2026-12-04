@@ -193,7 +193,7 @@ impl<'a> Ex<'a> {
     /// reads an explicit `100` there as 100 % of the base colour (a "Black 10%" cell fill turns solid black).
     fn tint_s(&self, swatch: &str, tint: f32) -> String {
         let own = matches!(self.d.swatch(swatch), Some(designcraft_color::Swatch { value: SwatchValue::Tint { .. }, .. }));
-        if own && tint >= 0.9995 { "-1".into() } else { common::pct(tint as f64) }
+        if own && tint >= 0.9995 { "-1".into() } else { common::tint_value(tint) }
     }
 
     fn build(&mut self) -> Vec<(String, Vec<u8>)> {
