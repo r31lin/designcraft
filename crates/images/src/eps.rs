@@ -55,7 +55,7 @@ pub fn eps_png(bytes: &[u8]) -> Option<Vec<u8>> {
 pub fn eps_proxy(bytes: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
     let (w, h) = eps_size(bytes)?;
     if let Some((tiff, _)) = preview(bytes) {
-        return Some((tiff.to_vec(), (w, h)));
+        return Some((palette_preview_png(tiff).unwrap_or_else(|| tiff.to_vec()), (w, h)));
     }
     // Simple PostScript drawn here: InDesign's QR codes are coloured rectangles only.
     if let Some(bb) = bounding_box(bytes)
@@ -82,6 +82,58 @@ pub fn eps_proxy(bytes: &[u8]) -> Option<(Vec<u8>, (f64, f64))> {
         img.put_pixel(pw - 1, y, image::Rgba([150, 150, 150, 255]));
     }
     Some((encode_png(img)?, (w, h)))
+}
+
+/// Illustrator writes the TIFF preview of a DOS EPS as 8-bit palette colour with an alpha sample
+/// (ExtraSamples), uncompressed, which the TIFF decoders refuse: such a preview becomes a PNG with
+/// the palette's colours and the alpha as it stands. `None` for any other TIFF (decoded as it is).
+fn palette_preview_png(tiff: &[u8]) -> Option<Vec<u8>> {
+    let le = match tiff.get(..4)? {
+        [b'I', b'I', 42, 0] => true,
+        [b'M', b'M', 0, 42] => false,
+        _ => return None,
+    };
+    let u16_at = |o: usize| tiff.get(o..o + 2).map(|b| if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) });
+    let u32_at = |o: usize| tiff.get(o..o + 4).map(|b| if le { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) });
+    let ifd = u32_at(4)? as usize;
+    // Each tag: (type, count, offset of its values); values of up to 4 bytes sit in the entry itself.
+    let mut tags = std::collections::HashMap::new();
+    for i in 0..usize::from(u16_at(ifd)?) {
+        let e = ifd + 2 + 12 * i;
+        let (tag, typ, count) = (u16_at(e)?, u16_at(e + 2)?, u32_at(e + 4)? as usize);
+        let size = match typ {
+            3 => 2,
+            4 => 4,
+            _ => continue,
+        };
+        let at = if size * count <= 4 { e + 8 } else { u32_at(e + 8)? as usize };
+        tags.insert(tag, (size, count, at));
+    }
+    let values = |tag: u16| -> Option<Vec<u32>> {
+        let &(size, count, at) = tags.get(&tag)?;
+        (0..count).map(|k| if size == 2 { u16_at(at + 2 * k).map(u32::from) } else { u32_at(at + 4 * k) }).collect()
+    };
+    let one = |tag: u16, default: u32| values(tag).map_or(Some(default), |v| v.first().copied());
+    let (width, height) = (one(256, 0)?, one(257, 0)?);
+    let samples = one(277, 1)?;
+    if one(262, 0)? != 3 || one(258, 8)? != 8 || one(259, 1)? != 1 || one(284, 1)? != 1 || samples != 2 || width == 0 || height == 0 {
+        return None;
+    }
+    let map = values(320)?;
+    if map.len() != 3 * 256 {
+        return None;
+    }
+    let mut data = Vec::with_capacity(width as usize * height as usize * 2);
+    for (offset, length) in values(273)?.into_iter().zip(values(279)?) {
+        data.extend_from_slice(tiff.get(offset as usize..offset as usize + length as usize)?);
+    }
+    let pixels = data.get(..width as usize * height as usize * 2)?;
+    let mut img = image::RgbaImage::new(width, height);
+    for (p, px) in img.pixels_mut().zip(pixels.chunks_exact(2)) {
+        let i = usize::from(px[0]);
+        *p = image::Rgba([(map[i] >> 8) as u8, (map[256 + i] >> 8) as u8, (map[512 + i] >> 8) as u8, px[1]]);
+    }
+    encode_png(img)
 }
 
 fn encode_png(img: image::RgbaImage) -> Option<Vec<u8>> {
@@ -237,6 +289,59 @@ mod tests {
         assert_eq!(size, (100.5, 50.25));
         assert_eq!(crate::pixel_size(&p), Some((10, 5)));
         assert!(!craft_eps::is_eps(b"%!PS-Adobe-3.0\nnot encapsulated"));
+    }
+
+    #[test]
+    fn a_palette_preview_with_alpha_is_drawn() {
+        // As Illustrator writes it: 2×1 pixels, 8-bit palette index + alpha, uncompressed, one strip.
+        let (w, h) = (2u32, 1u32);
+        let pixels = [1u8, 255, 0, 0]; // red opaque, then index 0 transparent
+        let entries: [(u16, u16, u32, u32); 10] = [
+            (256, 3, 1, w),
+            (257, 3, 1, h),
+            (258, 3, 1, 8),
+            (259, 3, 1, 1),
+            (262, 3, 1, 3),
+            (273, 4, 1, 0), // strip offset, set below
+            (277, 3, 1, 2),
+            (279, 4, 1, pixels.len() as u32),
+            (320, 3, 768, 0), // colour map offset, set below
+            (338, 3, 1, 1),
+        ];
+        let ifd_len = 2 + 12 * entries.len() + 4;
+        let (strip, map) = (8 + ifd_len, 8 + ifd_len + pixels.len());
+        let mut tiff = b"II*\0".to_vec();
+        tiff.extend(8u32.to_le_bytes());
+        tiff.extend((entries.len() as u16).to_le_bytes());
+        for (tag, typ, count, value) in entries {
+            let value = match tag {
+                273 => strip as u32,
+                320 => map as u32,
+                _ => value,
+            };
+            tiff.extend(tag.to_le_bytes());
+            tiff.extend(typ.to_le_bytes());
+            tiff.extend(count.to_le_bytes());
+            tiff.extend(if typ == 3 && count == 1 { [value as u16, 0].map(u16::to_le_bytes).concat() } else { value.to_le_bytes().to_vec() });
+        }
+        tiff.extend(0u32.to_le_bytes());
+        tiff.extend(pixels);
+        let mut colours = vec![0u16; 768];
+        colours[0] = 0xFFFF; // entry 0: white (red channel)
+        colours[256] = 0xFFFF;
+        colours[512] = 0xFFFF;
+        colours[1] = 0xFFFF; // entry 1: red
+        for c in colours {
+            tiff.extend(c.to_le_bytes());
+        }
+        let png = palette_preview_png(&tiff).unwrap();
+        let img = image::load_from_memory(&png).unwrap().to_rgba8();
+        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(1, 0).0, [255, 255, 255, 0]);
+        // Other TIFFs stay as they are.
+        let mut rgb = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(2, 2)).write_to(&mut std::io::Cursor::new(&mut rgb), image::ImageFormat::Tiff).unwrap();
+        assert!(palette_preview_png(&rgb).is_none());
     }
 
     #[test]
