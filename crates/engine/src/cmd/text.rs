@@ -498,9 +498,18 @@ fn column_ends(text: &str, cs: &compose::ComposedStory) -> Vec<Value> {
             let end = last.range.end;
             let inside = text.get(last.range.clone()).and_then(|t| t.char_indices().next_back());
             let after = text.get(end..).and_then(|t| t.chars().next());
-            let brk = match (inside, after) {
-                (Some((i, c)), _) if designcraft_doc::story::is_break_char(c) => Some(json!({"at": last.range.start + i, "kind": kind(c)})),
-                (_, Some(c)) if designcraft_doc::story::is_break_char(c) => Some(json!({"at": end, "kind": kind(c)})),
+            // a table in a paragraph of its own, then a paragraph that is only the break: the break
+            // sets no line of its own, it follows the table's paragraph end
+            let after_para = match after {
+                Some('\n') => text.get(end + 1..).and_then(|t| t.chars().next()),
+                _ => None,
+            };
+            let brk = match (inside, after, after_para) {
+                (Some((i, c)), _, _) if designcraft_doc::story::is_break_char(c) => Some(json!({"at": last.range.start + i, "kind": kind(c)})),
+                (_, Some(c), _) if designcraft_doc::story::is_break_char(c) => Some(json!({"at": end, "kind": kind(c)})),
+                (_, _, Some(c)) if designcraft_doc::story::is_break_char(c) && f.tables.iter().any(|t| t.column == ci) => {
+                    Some(json!({"at": end + 1, "kind": kind(c)}))
+                }
                 _ => None,
             };
             // the columns of the frame a frame or page break passes over

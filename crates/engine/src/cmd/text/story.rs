@@ -555,6 +555,22 @@ mod selection_mixed_tests {
     }
 
     #[test]
+    fn story_get_reports_a_break_in_its_own_paragraph_after_a_table() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({})).unwrap();
+        // A table in a paragraph of its own, then a paragraph that is only a column break.
+        let r = s.execute("frame.create", &json!({"rect": [100, 100, 300, 400], "content": "text", "text": "\n\u{E002}\ntwo"})).unwrap();
+        let sid = r["story"].as_u64().unwrap();
+        s.execute("text.select", &json!({"story": sid, "anchor": 0, "focus": 0})).unwrap();
+        s.execute("table.insert", &json!({"rows": 1, "cols": 1})).unwrap();
+        let got = s.execute("story.get", &json!({"story": sid})).unwrap();
+        let text = got["text"].as_str().unwrap();
+        let at = text.find('\u{E002}').unwrap();
+        assert!(text[..at].ends_with("\u{E009}\n"), "{text:?}");
+        assert_eq!(got["columns"][0]["break"], json!({"at": at, "kind": "column"}), "{got}");
+    }
+
+    #[test]
     fn inspect_reports_the_undo_depth() {
         let mut s = Session::new();
         s.execute("file.new", &json!({})).unwrap();
