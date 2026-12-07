@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use designcraft_doc::{
-    AnchorPosition, AnchoredObject, AnchoredSel, Content, Document, Item, ItemId, OBJECT_MARK, SpreadRef, StoryId, TextSel, anchored::AnchorAlign,
+    AnchorPosition, AnchoredObject, AnchoredSel, CellAddr, Content, Document, Item, ItemId, OBJECT_MARK, SpreadRef, StoryId, TextSel,
+    anchored::AnchorAlign,
 };
 use designcraft_geom::Affine;
 use serde_json::{Value, json};
@@ -54,22 +55,69 @@ pub fn specs() -> Vec<CommandSpec> {
             "Resize Anchored Object",
             [],
             None,
-            "{story?, index? (default: the selected anchored object), from: rect, to: rect (the object's bounds before and after, in its own space: [x0, y0, x1, y1]), content?: bool (scale its content with it; default: the frame alone resizes and crops it from the sides that moved)} — the text then places it again and reflows around it",
+            "{story?, index? (default: the selected anchored object), cell?: {table, row, col} (with story and index: the object anchored in that table cell's text), from: rect, to: rect (the object's bounds before and after, in its own space: [x0, y0, x1, y1]), content?: bool (scale its content with it; default: the frame alone resizes and crops it from the sides that moved)} — the text then places it again and reflows around it",
             has_doc,
             resize
         ),
-        cmd!(query "anchored.list", "Anchored Objects", [], None, "{story?} → [{story, index, pos, position, size}]", has_doc, |s, p| {
-            let d = &s.doc()?.doc;
-            let only = p.get("story").and_then(Value::as_u64).map(StoryId);
-            let mut out = Vec::new();
-            for st in d.stories.values().filter(|st| only.is_none_or(|o| o == st.id)) {
-                for (k, ((pos, _), o)) in st.text.match_indices(OBJECT_MARK).zip(&st.objects).enumerate() {
-                    out.push(json!({"story": st.id.0, "index": k, "pos": pos, "position": o.position, "size": o.size()}));
+        cmd!(
+            query "anchored.list",
+            "Anchored Objects",
+            [],
+            None,
+            "{story?, cell?: {table, row, col} (with story: the objects anchored in that table cell's text), cells?: bool (with story: also every table cell's objects, each with its cell)} → [{story, cell?, index, pos, position, size}]",
+            has_doc,
+            list
+        ),
+    ]
+}
+
+/// The optional `cell: {table, row, col}` of a command (an object anchored in a table cell's text).
+fn cell_param(p: &Value, cmd: &str) -> Result<Option<CellAddr>> {
+    match p.get("cell").filter(|c| !c.is_null()) {
+        None => Ok(None),
+        Some(c) => {
+            let n = |k: &str| c.get(k).and_then(Value::as_u64).ok_or_else(|| bad(cmd, "cell needs table, row and col"));
+            Ok(Some(CellAddr { table: n("table")?, row: n("row")? as usize, col: n("col")? as usize }))
+        }
+    }
+}
+
+fn list(s: &mut Session, p: &Value) -> Result<Value> {
+    let d = &s.doc()?.doc;
+    let only = p.get("story").and_then(Value::as_u64).map(StoryId);
+    let cell = cell_param(p, "anchored.list")?;
+    let entry = |sid: StoryId, cell: Option<CellAddr>, st: &designcraft_doc::Story, out: &mut Vec<Value>| {
+        for (k, ((pos, _), o)) in st.text.match_indices(OBJECT_MARK).zip(&st.objects).enumerate() {
+            let mut v = json!({"story": sid.0, "index": k, "pos": pos, "position": o.position, "size": o.size()});
+            if let Some(c) = cell {
+                v["cell"] = json!({"table": c.table, "row": c.row, "col": c.col});
+            }
+            out.push(v);
+        }
+    };
+    let mut out = Vec::new();
+    if let Some(c) = cell {
+        let sid = only.ok_or_else(|| bad("anchored.list", "cell needs story"))?;
+        let st = d.text_story(sid, Some(c)).ok_or_else(|| bad("anchored.list", "no such cell"))?;
+        entry(sid, Some(c), st, &mut out);
+        return Ok(Value::Array(out));
+    }
+    let cells = only.is_some() && p.get("cells").and_then(Value::as_bool).unwrap_or(false);
+    for st in d.stories.values().filter(|st| only.is_none_or(|o| o == st.id)) {
+        entry(st.id, None, st, &mut out);
+        if cells {
+            for (&table, t) in &st.tables {
+                for r in 0..t.nrows() {
+                    for col in 0..t.ncols() {
+                        if let Some(x) = t.cell(r, col).filter(|x| !x.text.objects.is_empty()) {
+                            entry(st.id, Some(CellAddr { table, row: r, col }), &x.text, &mut out);
+                        }
+                    }
                 }
             }
-            Ok(Value::Array(out))
-        }),
-    ]
+        }
+    }
+    Ok(Value::Array(out))
 }
 
 fn position_param(p: &Value, base: &AnchorPosition) -> Result<AnchorPosition> {
@@ -264,8 +312,30 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
 /// picture's left side. Its top-left then returns to the origin, where composition places it,
 /// and the text reflows around the new size.
 fn resize(s: &mut Session, p: &Value) -> Result<Value> {
-    let (sid, k) = object_ref(s, p, "anchored.resize")?;
-    check_unlocked(s, sid, k, "anchored.resize")?;
+    let cell = cell_param(p, "anchored.resize")?;
+    let (sid, k) = if cell.is_some() {
+        let (Some(sid), Some(k)) = (p.get("story").and_then(Value::as_u64), p.get("index").and_then(Value::as_u64)) else {
+            return Err(bad("anchored.resize", "cell needs story and index"));
+        };
+        (StoryId(sid), usize::try_from(k).map_err(|_| bad("anchored.resize", "index out of range"))?)
+    } else {
+        object_ref(s, p, "anchored.resize")?
+    };
+    if cell.is_some() {
+        // An object in a table cell: locked with itself, its layer or any frame of the cell's story.
+        let d = &s.doc()?.doc;
+        let locked = |it: &designcraft_doc::Item| it.locked || d.layer(it.layer).is_some_and(|l| l.locked);
+        let o = d
+            .text_story(sid, cell)
+            .and_then(|st| st.objects.get(k))
+            .ok_or_else(|| bad("anchored.resize", "no such anchored object"))?;
+        let frames = d.story(sid).map(|st| st.frames.clone()).unwrap_or_default();
+        if locked(&o.item) || frames.iter().filter_map(|f| d.item(*f)).any(locked) {
+            return Err(bad("anchored.resize", "the anchored object or its frame is locked, or on a locked layer"));
+        }
+    } else {
+        check_unlocked(s, sid, k, "anchored.resize")?;
+    }
     let from = super::rect_param(p, "from").ok_or_else(|| bad("anchored.resize", "missing from"))?;
     let to = super::rect_param(p, "to").ok_or_else(|| bad("anchored.resize", "missing to"))?;
     let finite = |r: designcraft_geom::Rect| [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite());
@@ -284,7 +354,13 @@ fn resize(s: &mut Session, p: &Value) -> Result<Value> {
     let content = p.get("content").and_then(Value::as_bool).unwrap_or(false);
     let strokes = s.prefs.scale_strokes;
     s.edit(|d, _| {
-        let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+        if cell.is_some()
+            && let Some(host) = d.story_mut(sid)
+        {
+            // A cell's own revision is not what composition watches: the story holding the table reflows.
+            host.rev = host.rev.wrapping_add(1);
+        }
+        let st = d.text_story_mut(sid, cell).ok_or(designcraft_doc::DocError::NoStory(sid))?;
         let o = st.objects.get_mut(k).ok_or_else(|| bad("anchored.resize", "no such anchored object"))?;
         let o = Arc::make_mut(o);
         let it = &mut o.item;
@@ -529,6 +605,52 @@ mod tests {
         s.execute("edit.undo", &json!({})).unwrap();
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.story(sid).unwrap().objects[0].size(), (24.0, 40.0));
+    }
+
+    /// An object anchored in a table cell's text is listed with its cell and resizes there; the
+    /// row follows it.
+    #[test]
+    fn an_object_in_a_table_cell_is_listed_and_resized() {
+        let (mut s, sid) = inline_box();
+        let len = s.doc().unwrap().doc.story(sid).unwrap().text.len();
+        s.execute("text.select", &json!({"story": sid.0, "anchor": len, "focus": len})).unwrap();
+        s.execute("table.insert", &json!({"rows": 2, "cols": 2})).unwrap();
+        let table = *s.doc().unwrap().doc.story(sid).unwrap().tables.keys().next().unwrap();
+        // The story's object moves into cell (1, 0).
+        s.edit(|d, _| {
+            let st = d.story_mut(sid).unwrap();
+            let o = st.objects[0].clone();
+            let at = st.text.find(OBJECT_MARK).unwrap();
+            st.delete(at..at + OBJECT_MARK.len_utf8());
+            let cell = st.table_mut(table).unwrap().cell_mut(1, 0).unwrap();
+            cell.text.insert_object(0, (*o).clone());
+            Ok(Value::Null)
+        })
+        .unwrap();
+        let cell = json!({"table": table, "row": 1, "col": 0});
+        assert_eq!(s.execute("anchored.list", &json!({"story": sid.0})).unwrap(), json!([]), "not in the story's own text");
+        let all = s.execute("anchored.list", &json!({"story": sid.0, "cells": true})).unwrap();
+        assert_eq!(all.as_array().unwrap().len(), 1);
+        assert_eq!(all[0]["cell"], cell);
+        assert_eq!(all[0]["size"], json!([24.0, 40.0]));
+        assert_eq!(s.execute("anchored.list", &json!({"story": sid.0, "cell": cell})).unwrap(), all);
+        let row = |s: &mut Session| {
+            let t = s.execute("table.get", &json!({"story": sid.0, "table": table})).unwrap();
+            t["cells"].as_array().unwrap().iter().find(|c| c["row"] == 1 && c["col"] == 0).unwrap()["height"].as_f64().unwrap()
+        };
+        let before = row(&mut s);
+        // Proportionally smaller, its picture with it.
+        let r = s
+            .execute("anchored.resize", &json!({"story": sid.0, "index": 0, "cell": cell, "from": [0, 0, 24, 40], "to": [0, 0, 12, 20], "content": true}))
+            .unwrap();
+        assert_eq!(r["size"], json!([12.0, 20.0]));
+        let after = row(&mut s);
+        assert!(after < before - 10.0, "the row follows: {before} → {after}");
+        s.execute("edit.undo", &json!({})).unwrap();
+        assert_eq!(s.execute("anchored.list", &json!({"story": sid.0, "cell": cell})).unwrap()[0]["size"], json!([24.0, 40.0]));
+        assert!((row(&mut s) - before).abs() < 1e-6);
+        // A cell needs its story and index.
+        assert!(s.execute("anchored.resize", &json!({"cell": cell, "from": [0, 0, 24, 40], "to": [0, 0, 12, 20]})).is_err());
     }
 
     #[test]
