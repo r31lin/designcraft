@@ -12032,6 +12032,62 @@ fn a_spanning_table_right_below_another_keeps_its_space_before() {
 }
 
 #[test]
+fn a_table_that_runs_on_below_a_spanning_table_keeps_its_spaces() {
+    // Measured in InDesign (a price list page): below a table set across two columns, a table that
+    // no longer fits the first column starts the second one as one that a column break puts there
+    // does, with the span's space after (2 pt) and its own paragraph's space before (3 pt).
+    let second_column_top = |column_break: bool| -> f64 {
+        let (mut d, sid, fid) = doc_with("", Rect::new(0.0, 0.0, 400.0, 360.0), ParaAttrs::default());
+        d.item_mut(fid).unwrap().text_frame_mut().unwrap().options.columns = 2;
+        let st = d.story_mut(sid).unwrap();
+        let table = |id: u64, rows: usize, width: f64| {
+            let mut t = filled(rows, 1, 0, width);
+            t.options.space_before = 0.0;
+            t.options.space_after = 0.0;
+            t.id = id;
+            for row in &mut t.rows {
+                row.height = 30.0;
+                row.mode = designcraft_doc::RowHeightMode::Exactly;
+            }
+            t
+        };
+        st.insert_table(0, table(77, 1, 380.0));
+        let last_end = |st: &designcraft_doc::Story| {
+            let last = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).last().unwrap();
+            st.para_ranges()[last].end + 1
+        };
+        // 300 pt in the first column, then 60 pt that no longer fit under it
+        let at = last_end(st);
+        st.insert_table(at, table(78, 10, 150.0));
+        let at = last_end(st);
+        st.insert_table(at, table(79, 2, 150.0));
+        let tables: Vec<usize> = (0..st.paras.len()).filter(|&i| st.para_table(i).is_some()).collect();
+        assert_eq!(tables.len(), 3);
+        st.paras[tables[0]].para.span_columns = Some(SpanColumns::Span(0));
+        st.paras[tables[0]].para.space_after = Some(2.0);
+        for &p in &tables[1..] {
+            st.paras[p].para.space_before = Some(3.0);
+        }
+        if column_break {
+            st.paras[tables[2]].para.start_paragraph = Some(designcraft_doc::StartParagraph::NextColumn);
+        }
+        d.check().unwrap();
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        assert!(!cs.is_overset());
+        let ft = &cs.frames[0];
+        let span = ft.tables.iter().find(|t| t.table == 77).unwrap();
+        let first = ft.tables.iter().find(|t| t.table == 78).unwrap();
+        let moved = ft.tables.iter().find(|t| t.table == 79).unwrap();
+        assert!(first.column == 0 && moved.column == 1, "{} {}", first.column, moved.column);
+        // The first column's table is as far below the span as the one in the second column.
+        assert!((moved.rect.y0 - first.rect.y0).abs() < 1e-6, "{} vs {} (span ends {})", moved.rect.y0, first.rect.y0, span.rect.y1);
+        moved.rect.y0
+    };
+    let (ran_on, broken) = (second_column_top(false), second_column_top(true));
+    assert!((ran_on - broken).abs() < 1e-6, "ran on to {ran_on}, column break to {broken}");
+}
+
+#[test]
 fn stacked_tables_keep_paragraph_space_and_half_their_outer_rules_apart() {
     // Measured in InDesign (three tables stacked in one frame, 0.5 pt outer rules, table space
     // before 4 pt and after -4 pt): the gap is the space after the paragraph above, the table

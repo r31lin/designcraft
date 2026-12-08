@@ -487,7 +487,15 @@ pub(crate) fn place_table(
         }
         col = col_rect(cur);
         reserve = column_reserve(notes, cur, col);
-        y = col.y0 + half_top;
+        // Below a band set across the columns (`resume` puts the cursor at its bottom) a table that
+        // moves on whole keeps the band's space after and its own spaces before, as one that starts
+        // there does. Measured in InDesign: a price table that ran over into the second column below
+        // a spanning table started 5 pt lower than here, its 3 pt space before plus the span's 2 pt
+        // space after.
+        y = match cur.last_baseline {
+            Some(b) if was_first && !spans_in(cur) => b + cur.pending + pp.space_before + o.space_before.max(0.0) + half_top,
+            _ => col.y0 + half_top,
+        };
         top = y;
         frag_rows.clear();
         body_placed = 0;
