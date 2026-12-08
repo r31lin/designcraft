@@ -2005,6 +2005,32 @@ fn nonbreaking_space_stretches_and_fixed_width_one_does_not() {
 }
 
 #[test]
+fn a_line_does_not_break_at_a_fixed_width_space() {
+    // Measured in InDesign: two words joined by an en, em, thin … space stay on one line where a
+    // word space between them breaks.
+    let width = {
+        let (d, sid, _) = doc_with("mmmm mmmm", Rect::new(0.0, 0.0, 1000.0, 100.0), ParaAttrs::default());
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        let line = all_lines(&cs)[0];
+        let second = line.glyphs.iter().find(|g| g.byte == 5).unwrap();
+        // past the first word and its space, short of the second word's end
+        second.x - line.x0 + 1.0
+    };
+    let lines_of = |text: &str| {
+        let para = ParaAttrs { hyphenate: Some(false), ..Default::default() };
+        let (d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 1000.0), para);
+        let cs = compose_story(&d, sid, &ComposeOptions::default());
+        all_lines(&cs).iter().map(|l| text[l.range.clone()].to_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(lines_of("mmmm mmmm").len(), 2, "a word space breaks");
+    for c in '\u{2002}'..='\u{200A}' {
+        let text = format!("mmmm{c}mmmm");
+        let lines = lines_of(&text);
+        assert!(!lines.iter().any(|l| l.ends_with(c)), "U+{:04X}: the line breaks after it: {lines:?}", c as u32);
+    }
+}
+
+#[test]
 fn jidori_run_keeps_its_width_on_a_justified_line() {
     fn first_line(text: &str, width: f64, para: ParaAttrs, run: std::ops::Range<usize>) -> Line {
         let (mut d, sid, _) = doc_with(text, Rect::new(0.0, 0.0, width, 1000.0), para);

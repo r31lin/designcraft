@@ -4252,6 +4252,13 @@ fn apply_desired_spacing(glyphs: &mut [Glyph], pp: &ParaProps) {
             g.cjk_hang = g.adv;
         }
         g.ideographic_space_elastic = pp.treat_ideographic_space_as_space;
+        // Measured in InDesign: a line breaks at none of the fixed-width spaces (en, em, third,
+        // quarter, sixth, figure, punctuation, thin, hair). Each holds the words around it
+        // together, as a nonbreaking space does ("Largeur × hauteur" with en spaces overruns a
+        // narrow cell there rather than break).
+        if matches!(g.ch, '\u{2002}'..='\u{200A}') {
+            g.break_after = Some(false);
+        }
         if g.ch == '\u{3000}' && pp.treat_ideographic_space_as_space {
             g.space = g.adv;
         }
