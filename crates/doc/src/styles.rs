@@ -539,6 +539,9 @@ pub struct CellStyle {
     /// Per-edge attributes override the legacy uniform `stroke`.
     #[serde(skip_serializing_if = "no_edge_attrs")]
     pub strokes: [CellStrokeAttrs; 4],
+    /// Clip Contents to Cell flags the style sets.
+    #[serde(skip_serializing_if = "crate::table::CellClip::is_empty")]
+    pub clip: crate::table::CellClip,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraph_style: Option<String>,
 }
@@ -629,6 +632,7 @@ impl CellStyle {
                 cell.stroke_defined[i] = true;
             }
         }
+        cell.clip.merge(&self.clip);
         if let Some(ps) = &self.paragraph_style {
             for p in &mut cell.text.paras {
                 p.style = ps.clone();
@@ -801,6 +805,7 @@ pub fn resolve_cell_style(cells: &[CellStyle], name: &str) -> CellStyle {
         for (slot, attrs) in out.strokes.iter_mut().zip(&style.strokes) {
             slot.merge(attrs);
         }
+        out.clip.merge(&style.clip);
         if style.paragraph_style.is_some() {
             out.paragraph_style = style.paragraph_style.clone();
         }

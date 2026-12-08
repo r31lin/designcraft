@@ -37,6 +37,16 @@ fn budgeted_size(rows: usize, cols: usize, reserved: usize) -> Option<(usize, us
 
 /// Preserve the legacy uniform field only when all four sides explicitly specify every
 /// property. Partial records must stay sparse so they can inherit from a parent style.
+/// The Clip Contents to Cell flags a `<Cell>` or `<CellStyle>` sets.
+pub(super) fn clip_flags(e: &El) -> designcraft_doc::CellClip {
+    let flag = |key| e.get(key).map(|v| v.trim().eq_ignore_ascii_case("true"));
+    designcraft_doc::CellClip {
+        cell: flag("ClipContentToCell"),
+        text_cell: flag("ClipContentToTextCell"),
+        graphic_cell: flag("ClipContentToGraphicCell"),
+    }
+}
+
 pub(super) fn uniform_cell_stroke(edges: &[designcraft_doc::CellStrokeAttrs; 4]) -> Option<designcraft_doc::CellStroke> {
     let first = edges.first()?;
     if edges.iter().any(|edge| edge != first) {
@@ -214,6 +224,7 @@ impl<'r> Importer<'r> {
             if graphic_cell {
                 cell.insets = [0.0; 4];
             }
+            cell.clip.merge(&clip_flags(&cell_el));
             if let Some(slot) = t.cell_mut(r, c) {
                 *slot = cell;
             }

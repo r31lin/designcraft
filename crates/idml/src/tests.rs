@@ -6322,3 +6322,82 @@ fn anchored_text_frames_with_unknown_stories_import_with_empty_ones() {
         assert_eq!(shown.frames, vec![frame.id], "{attrs}");
     }
 }
+
+const CLIP_STYLES: &str = r#"<idPkg:Styles xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+<RootCellStyleGroup>
+<CellStyle Self="CellStyle/Clip" Name="Clip" ClipContentToTextCell="true" ClipContentToCell="true"/>
+<CellStyle Self="CellStyle/Inherits" Name="Inherits"><Properties><BasedOn type="object">CellStyle/Clip</BasedOn></Properties></CellStyle>
+<CellStyle Self="CellStyle/Open" Name="Open" ClipContentToTextCell="false" ClipContentToCell="false"/>
+</RootCellStyleGroup></idPkg:Styles>"#;
+
+const CLIP_STORY: &str = r#"<idPkg:Story xmlns:idPkg="http://ns.adobe.com/AdobeInDesign/idml/1.0/packaging">
+<Story Self="s1"><ParagraphStyleRange><CharacterStyleRange><Table HeaderRowCount="0" FooterRowCount="0">
+<Row Name="0" MinimumHeight="24"/>
+<Column Name="0" SingleColumnWidth="60"/><Column Name="1" SingleColumnWidth="60"/><Column Name="2" SingleColumnWidth="60"/><Column Name="3" SingleColumnWidth="60"/>
+<Cell Name="0:0" AppliedCellStyle="CellStyle/Inherits"><ParagraphStyleRange><CharacterStyleRange><Content>A</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+<Cell Name="1:0" AppliedCellStyle="CellStyle/Open" ClipContentToTextCell="true"><ParagraphStyleRange><CharacterStyleRange><Content>B</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+<Cell Name="2:0"><ParagraphStyleRange><CharacterStyleRange><Content>C</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+<Cell Name="3:0" ClipContentToTextCell="true" ClipContentToGraphicCell="false" ClipContentToCell="false"><ParagraphStyleRange><CharacterStyleRange><Content>D</Content></CharacterStyleRange></ParagraphStyleRange></Cell>
+</Table></CharacterStyleRange></ParagraphStyleRange></Story></idPkg:Story>"#;
+
+fn clip(cell: Option<bool>, text_cell: Option<bool>, graphic_cell: Option<bool>) -> designcraft_doc::CellClip {
+    designcraft_doc::CellClip { cell, text_cell, graphic_cell }
+}
+
+fn table_clips(d: &Document) -> Vec<designcraft_doc::CellClip> {
+    let table = d.stories.values().flat_map(|s| s.tables.values()).next().unwrap();
+    (0..table.ncols()).map(|c| table.cell(0, c).unwrap().clip).collect()
+}
+
+#[test]
+fn cell_clip_flags_come_from_cells_and_cell_styles() {
+    let d = import_idml(&fixture_with_table_styles(CLIP_STYLES, CLIP_STORY)).unwrap();
+    let style = |name: &str| d.styles.cell.iter().find(|s| s.name == name).unwrap().clip;
+    assert_eq!(style("Clip"), clip(Some(true), Some(true), None));
+    assert_eq!(style("Inherits"), clip(None, None, None), "the flags stay on the base style");
+    assert_eq!(designcraft_doc::resolve_cell_style(&d.styles.cell, "Inherits").clip, clip(Some(true), Some(true), None));
+    assert_eq!(style("Open"), clip(Some(false), Some(false), None));
+    assert_eq!(
+        table_clips(&d),
+        [clip(Some(true), Some(true), None), clip(Some(false), Some(true), None), clip(None, None, None), clip(Some(false), Some(true), Some(false)),]
+    );
+    assert_eq!(table_clips(&d)[1].clips(false), Some(true), "the text-cell flag wins over the cell-wide one");
+}
+
+#[test]
+fn cell_clip_flags_round_trip_through_idml() {
+    let d = import_idml(&fixture_with_table_styles(CLIP_STYLES, CLIP_STORY)).unwrap();
+    let bytes = export_idml(&d);
+
+    let styles = zip_text(&bytes, "Resources/Styles.xml");
+    let style_el = |name: &str| {
+        let start = styles.find(&format!("Name=\"{name}\"")).unwrap();
+        let open = styles[..start].rfind("<CellStyle").unwrap();
+        styles[open..open + styles[open..].find('>').unwrap()].to_string()
+    };
+    for (name, value) in [("Clip", "true"), ("Open", "false")] {
+        let el = style_el(name);
+        assert!(el.contains(&format!("ClipContentToCell=\"{value}\"")), "{el}");
+        assert!(el.contains(&format!("ClipContentToTextCell=\"{value}\"")), "{el}");
+        assert!(!el.contains("ClipContentToGraphicCell"), "{el}");
+    }
+    assert!(!style_el("Inherits").contains("ClipContent"), "{}", style_el("Inherits"));
+
+    let story = zip_text(&bytes, "Stories/");
+    let cell_el = |name: &str| {
+        let start = story.find(&format!("Name=\"{name}\"")).unwrap();
+        let open = story[..start].rfind("<Cell ").unwrap();
+        story[open..open + story[open..].find('>').unwrap()].to_string()
+    };
+    assert!(cell_el("1:0").contains("ClipContentToTextCell=\"true\""), "{}", cell_el("1:0"));
+    assert!(cell_el("1:0").contains("ClipContentToCell=\"false\""), "{}", cell_el("1:0"));
+    assert!(!cell_el("2:0").contains("ClipContent"), "an unset cell gets no flag: {}", cell_el("2:0"));
+    assert!(cell_el("3:0").contains("ClipContentToGraphicCell=\"false\""), "{}", cell_el("3:0"));
+
+    let back = import_idml(&bytes).unwrap();
+    assert_eq!(table_clips(&back), table_clips(&d));
+    for name in ["Clip", "Inherits", "Open"] {
+        let clip_of = |doc: &Document| doc.styles.cell.iter().find(|s| s.name == name).unwrap().clip;
+        assert_eq!(clip_of(&back), clip_of(&d), "{name}");
+    }
+}

@@ -151,13 +151,16 @@ impl<'a> Ex<'a> {
                         ce.set(&format!("{side}StrokePriority"), priority);
                     }
                 }
+                super::styles::clip_attrs(&mut ce, &cell.clip);
                 let mut paras = self.story_paras_marked(&cell.text);
                 // A graphic cell holds its image as an inline object in the cell's first paragraph.
                 if let Some(g) = &cell.graphic
                     && let Some(object) = self.cell_graphic_el(g)
                 {
                     // The cell clips its graphic on screen and in PDF; IDML does so only when asked.
-                    ce.set("ClipContentToCell", bool_s(true));
+                    if cell.clip.clips(true).is_none() {
+                        ce.set("ClipContentToCell", bool_s(true));
+                    }
                     let mut range = self.csr_el(&CharFormat::default());
                     range.push(object);
                     match paras.first_mut() {

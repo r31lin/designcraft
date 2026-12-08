@@ -285,6 +285,40 @@ pub struct Cell {
     /// Cell Options › Diagonal Lines.
     #[serde(default, skip_serializing_if = "CellDiagonal::is_default")]
     pub diagonal: CellDiagonal,
+    /// Cell Options › Clip Contents to Cell, as the cell or its style set it.
+    #[serde(default, skip_serializing_if = "CellClip::is_empty")]
+    pub clip: CellClip,
+}
+
+/// Cell Options › Clip Contents to Cell. IDML keeps a cell-wide flag (`ClipContentToCell`) and one
+/// per cell type (`ClipContentToTextCell`, `ClipContentToGraphicCell`); an unset flag is left to
+/// the cell style or InDesign's default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CellClip {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cell: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_cell: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graphic_cell: Option<bool>,
+}
+
+impl CellClip {
+    pub fn is_empty(&self) -> bool {
+        *self == CellClip::default()
+    }
+    /// Take over every flag `other` sets.
+    pub fn merge(&mut self, other: &CellClip) {
+        self.cell = other.cell.or(self.cell);
+        self.text_cell = other.text_cell.or(self.text_cell);
+        self.graphic_cell = other.graphic_cell.or(self.graphic_cell);
+    }
+    /// Whether a text or graphic cell clips its content: the flag for its type, else the
+    /// cell-wide one; `None` when neither is set.
+    pub fn clips(&self, graphic: bool) -> Option<bool> {
+        if graphic { self.graphic_cell } else { self.text_cell }.or(self.cell)
+    }
 }
 
 impl Default for Cell {
@@ -308,6 +342,7 @@ impl Default for Cell {
             graphic: None,
             source_id: String::new(),
             diagonal: CellDiagonal::default(),
+            clip: CellClip::default(),
         }
     }
 }

@@ -271,6 +271,7 @@ impl<'a> Ex<'a> {
             if let Some(angle) = cs.rotation {
                 el.set("RotationAngle", num(angle));
             }
+            clip_attrs(&mut el, &cs.clip);
             cells = cells.child(el);
         }
         root.push(cells);
@@ -433,5 +434,15 @@ impl<'a> Ex<'a> {
         el.set("GapTint", tint_value(s.gap_tint));
         el.set("OverprintStroke", bool_s(s.overprint));
         el.set("OverprintGap", bool_s(s.gap_overprint));
+    }
+}
+
+/// Write the Clip Contents to Cell flags that are set.
+pub(super) fn clip_attrs(el: &mut El, clip: &designcraft_doc::CellClip) {
+    for (key, value) in [("ClipContentToCell", clip.cell), ("ClipContentToTextCell", clip.text_cell), ("ClipContentToGraphicCell", clip.graphic_cell)]
+    {
+        if let Some(value) = value {
+            el.set(key, bool_s(value));
+        }
     }
 }
