@@ -1511,3 +1511,22 @@ fn index_next_paragraphs_saturates_instead_of_wrapping() {
     assert_eq!(l[0]["range"]["type"], "nextParagraphs");
     assert_eq!(l[0]["range"]["value"], u32::MAX);
 }
+
+#[test]
+fn table_get_with_a_row_and_column_lists_only_those_cells() {
+    let (mut s, _, _) = session_with_frame();
+    let tid = s.execute("table.insert", &json!({"rows": 4, "cols": 3})).unwrap()["table"].as_u64().unwrap();
+    s.execute("table.select", &json!({"rows": [1, 2], "cols": [0, 1]})).unwrap();
+    s.execute("table.merge", &json!({})).unwrap();
+    let mut cells = |p: Value| {
+        let mut q = json!({"table": tid});
+        q.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+        let t = s.execute("table.get", &q).unwrap();
+        assert_eq!(t["rows"].as_array().unwrap().len(), 4, "the rows stay complete");
+        t["cells"].as_array().unwrap().iter().map(|c| (c["row"].as_u64().unwrap(), c["col"].as_u64().unwrap())).collect::<Vec<_>>()
+    };
+    assert_eq!(cells(json!({"row": 3, "col": 2})), vec![(3, 2)]);
+    assert_eq!(cells(json!({"row": 0})), vec![(0, 0), (0, 1), (0, 2)]);
+    assert_eq!(cells(json!({"rows": [2, 3], "cols": [1, 2]})), vec![(1, 0), (2, 2), (3, 1), (3, 2)], "the merged cell reaches into the range");
+    assert_eq!(cells(json!({})).len(), 4 * 3 - 3, "no range: every cell");
+}

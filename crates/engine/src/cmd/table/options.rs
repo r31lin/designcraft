@@ -96,11 +96,19 @@ pub(super) fn get(s: &mut Session, p: &Value) -> Result<Value> {
     });
     if p.get("cells").and_then(Value::as_bool) != Some(false) {
         let owners = t.owners();
+        // `row`/`rows`/`col`/`cols` given: only the cells in that range (a merged cell when it reaches into it), so
+        // reading back one cell after an edit does not return the whole table.
+        let ranged = ["rows", "row", "cols", "col"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+        let want = g.range;
         let cells: Vec<Value> = (0..t.nrows())
             .flat_map(|r| (0..t.ncols()).map(move |c| (r, c)))
             .filter(|&(r, c)| owners[r * t.ncols() + c] == (r, c))
             .filter_map(|(r, c)| {
                 let cell = t.cell(r, c)?;
+                let (row_end, col_end) = (r + cell.row_span.max(1) as usize - 1, c + cell.col_span.max(1) as usize - 1);
+                if ranged && (row_end < want.r0 || r > want.r1 || col_end < want.c0 || c > want.c1) {
+                    return None;
+                }
                 let placed = composed(r, c);
                 let too_wide: Option<Vec<[usize; 2]>> = placed.map(|pc| {
                     pc.text.frames.iter().flat_map(|f| f.lines.iter()).filter(|l| l.end_x > l.x1 + 0.5).map(|l| [l.range.start, l.range.end]).collect()
