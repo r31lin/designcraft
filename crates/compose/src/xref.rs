@@ -19,6 +19,20 @@ pub fn has_xrefs(st: &Story) -> bool {
     !st.xrefs.is_empty() || st.tables.values().any(|t| t.cells.iter().any(|c| has_xrefs(&c.text)))
 }
 
+/// The destinations of every cross-reference in `st`: in its text, its footnotes and endnotes and
+/// its table cells (those of tables in cells included), in that order.
+pub(crate) fn targets(st: &Story, out: &mut Vec<u64>) {
+    out.extend(st.xrefs.iter().map(|x| x.target));
+    for n in st.notes.iter().chain(&st.endnotes) {
+        targets(&n.text, out);
+    }
+    for t in st.tables.values() {
+        for c in &t.cells {
+            targets(&c.text, out);
+        }
+    }
+}
+
 /// The anchors in `st`'s table cells (those of tables in cells included), each with the table and
 /// cell of `st` it is in: (anchor, table, row, column).
 fn cell_anchors(st: &Story) -> Vec<(u64, u64, usize, usize)> {
@@ -50,6 +64,16 @@ impl XrefIndex {
     /// cross-references, sit in anchored frames, or are wrapped by a story in an anchored frame, are composed outside the cache too, so
     /// nothing comes back here.
     pub fn build(doc: &Document, get: &dyn Fn(StoryId) -> Arc<ComposedStory>) -> XrefIndex {
+        Self::build_with(doc, get, &|_| None)
+    }
+
+    /// [`XrefIndex::build`] where `plain` may give a story's composition without an index (what
+    /// `compose_story` with default options makes of it) from a cache, instead of composing it here.
+    pub fn build_with(
+        doc: &Document,
+        get: &dyn Fn(StoryId) -> Arc<ComposedStory>,
+        plain: &dyn Fn(StoryId) -> Option<Arc<ComposedStory>>,
+    ) -> XrefIndex {
         let mut pages = HashMap::new();
         let mut running: Option<Arc<crate::vars::RunningIndex>> = None;
         let anchored = |st: &Story| st.frames.iter().any(|f| doc.find(*f).is_none());
@@ -59,7 +83,9 @@ impl XrefIndex {
                 continue;
             }
             let with_running = crate::vars::has_running(doc, st);
-            let cs = if has_xrefs(st) || with_running {
+            let cs = if let Some(cs) = (!with_running && has_xrefs(st)).then(|| plain(*sid)).flatten() {
+                cs
+            } else if has_xrefs(st) || with_running {
                 let running = with_running.then(|| {
                     running
                         .get_or_insert_with(|| {
