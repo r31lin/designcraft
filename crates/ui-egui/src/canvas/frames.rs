@@ -46,6 +46,7 @@ pub(super) fn path_screen(it: &Item, xf: &Xf, a: Affine) -> Vec<Vec<Pos2>> {
     out
 }
 
+/// Frame edges (Show/Hide Frame Edges): the items' outlines, parent items' dashed.
 pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc: &Document, layout: &CanvasLayout) {
     if !app.ui.frame_edges {
         return;
@@ -59,26 +60,17 @@ pub(super) fn draw_frames(app: &DesignApp, painter: &egui::Painter, xf: &Xf, doc
         let Some(sp) = doc.spread(slot.spread) else { continue };
         let a = slot.xf;
         // Parent items on document pages, and base parents' items on a parent spread: dotted edges.
-        for (pi, page) in sp.pages.iter().enumerate().filter(|_| parent_items) {
-            let mut overridden = None;
-            for (ppi, ppg) in doc.shown_parent_pages(slot.spread, pi) {
-                let Some(parent) = doc.parents.get(ppi) else { continue };
-                let Some(ppage) = parent.pages.get(ppg) else { continue };
-                let dx = page.x - ppage.x;
-                let shifted = a * Affine::translate((dx, 0.0));
-                for it in &parent.items {
-                    let bounds = it.bounds();
-                    if (parent.pages.len() > 1 && parent.page_at_x(bounds.center().x) != Some(ppg))
-                        || !in_view(xf, clip, shifted.transform_rect_bbox(bounds), EDGE_MARGIN)
-                        || overridden.get_or_insert_with(|| doc.overridden_parent_items(slot.spread, pi)).contains(&it.id)
-                    {
-                        continue;
-                    }
-                    let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
-                    for poly in path_screen(it, xf, shifted) {
-                        for w in poly.windows(2) {
-                            dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
-                        }
+        for pi in (0..sp.pages.len()).filter(|_| parent_items) {
+            for shown in doc.shown_parent_items(slot.spread, pi) {
+                let it = shown.item;
+                let shifted = a * Affine::translate((shown.dx, 0.0));
+                if !in_view(xf, clip, shifted.transform_rect_bbox(it.bounds()), EDGE_MARGIN) {
+                    continue;
+                }
+                let col = doc.layer(it.layer).map(|l| c32(l.color)).unwrap_or(Color32::LIGHT_BLUE);
+                for poly in path_screen(it, xf, shifted) {
+                    for w in poly.windows(2) {
+                        dashed(painter, w[0], w[1], Stroke::new(hair(painter), col.gamma_multiply(0.8)), 2.0, 2.0);
                     }
                 }
             }
@@ -556,7 +548,13 @@ pub(super) fn draw_selection(app: &DesignApp, painter: &egui::Painter, xf: &Xf, 
             let Some(sid) = doc.item(*id).and_then(|i| i.text_frame()).map(|t| t.story) else { continue };
             let Some(story) = doc.story(sid) else { continue };
             for w in story.frames.windows(2) {
-                let (Some(a), Some(b)) = (port_pos(doc, layout, w[0], true), port_pos(doc, layout, w[1], false)) else { continue };
+                // From the out port square to the in port square, where `draw_ports` draws them.
+                let (Some(a), Some(b)) = (
+                    designcraft_tools::thread::port_center(doc, layout, w[0], true, xf.zoom),
+                    designcraft_tools::thread::port_center(doc, layout, w[1], false, xf.zoom),
+                ) else {
+                    continue;
+                };
                 let col = doc.item(w[0]).map(|i| layer_color(doc, i)).unwrap_or(color);
                 painter.line_segment([xf.to_screen(a), xf.to_screen(b)], Stroke::new(1.0, col));
             }
@@ -587,7 +585,7 @@ pub(super) fn overset_marks<'a>(
     app: &DesignApp,
     doc: &Document,
     layout: &CanvasLayout,
-    items: &'a [std::sync::Arc<Item>],
+    items: impl IntoIterator<Item = &'a std::sync::Arc<Item>>,
     zoom: f64,
     ported: &std::collections::HashSet<designcraft_doc::ItemId>,
 ) -> Vec<(&'a Item, Point)> {
@@ -601,24 +599,38 @@ pub(super) fn overset_marks<'a>(
 }
 
 /// The visible text frames among `items` (groups walked) that end an overset story.
-pub(super) fn overset_frames<'a>(app: &DesignApp, doc: &Document, items: &'a [std::sync::Arc<Item>], depth: usize, out: &mut Vec<&'a Item>) {
+pub(super) fn overset_frames<'a>(
+    app: &DesignApp,
+    doc: &Document,
+    items: impl IntoIterator<Item = &'a std::sync::Arc<Item>>,
+    depth: usize,
+    out: &mut Vec<&'a Item>,
+) {
     if depth > PORT_GROUP_DEPTH {
         return;
     }
     for it in items {
-        if it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
-            continue;
-        }
-        match &it.content {
-            Content::Text(tf) => {
-                let Some(story) = doc.story(tf.story) else { continue };
-                if story.frames.last() == Some(&it.id) && app.session.cache.get(doc, tf.story, None).is_overset() {
-                    out.push(it);
-                }
+        overset_frames_in_item(app, doc, it, depth, out);
+    }
+}
+
+fn overset_frames_in_item<'a>(app: &DesignApp, doc: &Document, it: &'a Item, depth: usize, out: &mut Vec<&'a Item>) {
+    if depth > PORT_GROUP_DEPTH || it.hidden || doc.layer(it.layer).is_some_and(|l| !l.visible) {
+        return;
+    }
+    match &it.content {
+        Content::Text(tf) => {
+            let Some(story) = doc.story(tf.story) else { return };
+            if story.frames.last() == Some(&it.id) && app.session.cache.get(doc, tf.story, None).is_overset() {
+                out.push(it);
             }
-            Content::Group { items } => overset_frames(app, doc, items, depth + 1, out),
-            _ => {}
         }
+        Content::Group { items } => {
+            for child in items {
+                overset_frames_in_item(app, doc, child, depth + 1, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -634,15 +646,6 @@ pub(super) fn text_frames_in<'a>(it: &'a Item, depth: usize, out: &mut Vec<(&'a 
         }
         _ => {}
     }
-}
-
-/// Port location (canvas): out port at bottom-right, in port at top-left.
-fn port_pos(doc: &Document, layout: &CanvasLayout, id: designcraft_doc::ItemId, out: bool) -> Option<Point> {
-    let it = doc.item(id)?;
-    let (a, _) = item_canvas_xf(doc, layout, id)?;
-    let r = it.inner_bounds();
-    let p = if out { Point::new(r.x1 - 10.0, r.y1) } else { Point::new(r.x0 + 10.0, r.y0) };
-    Some(a * it.xf * p)
 }
 
 #[allow(clippy::too_many_arguments)]

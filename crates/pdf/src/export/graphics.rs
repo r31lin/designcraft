@@ -1,6 +1,7 @@
 use super::common::{device, tf, to_path};
 use super::images::{
-    CMYK_FALLBACK_WARNING, ConvertedImage, RasterMode, cmyk_tiff, downsampled_size, embedded_icc, jpeg, lossless, recompress, resampled,
+    CMYK_FALLBACK_WARNING, ConvertedImage, OrientedImage, RasterMode, cmyk_tiff, downsampled_size, embedded_icc, jpeg, lossless, recompress, resampled,
+    upright_placement,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
@@ -65,7 +66,7 @@ impl Exporter<'_> {
     /// The raster an asset placed as `g` is drawn with, `to_page` mapping its frame to the page:
     /// resampled to [`PdfOptions::downsample_ppi`] when it is placed well above it, else the
     /// asset's own ([`Exporter::load_image`]).
-    fn placed_image(&mut self, g: &designcraft_doc::Graphic, to_page: Affine) -> Option<Image> {
+    fn placed_image(&mut self, g: &designcraft_doc::Graphic, to_page: Affine) -> Option<OrientedImage> {
         if let Some((data, size)) = self.downsample(g, to_page) {
             let key = (g.asset, size);
             let img = match self.resampled.get(&key) {
@@ -77,8 +78,9 @@ impl Exporter<'_> {
                     img
                 }
             };
-            if img.is_some() {
-                return img;
+            if let Some(image) = img {
+                // Resampled from the file's own pixels, so its orientation still applies.
+                return Some(OrientedImage { image, orientation: designcraft_images::orientation(&data) });
             }
         }
         self.load_image(g.asset)
@@ -132,7 +134,7 @@ impl Exporter<'_> {
         self.asset_output(id).map(|(b, n, _)| (b, n))
     }
 
-    pub(super) fn load_image(&mut self, id: AssetId) -> Option<Image> {
+    pub(super) fn load_image(&mut self, id: AssetId) -> Option<OrientedImage> {
         if let Some(i) = self.images.get(&id) {
             return i.clone();
         }
@@ -168,7 +170,9 @@ impl Exporter<'_> {
         let mut warning = None;
         let mode = RasterMode::for_standard(self.opts.standard);
         let img = match fmt {
-            Some(craft_image_codecs::Format::Jpeg) => jpeg(data.clone().into(), || embedded_icc(&data), mode),
+            // Passed through, so it keeps its orientation.
+            Some(craft_image_codecs::Format::Jpeg) => jpeg(data.clone().into(), || embedded_icc(&data), mode)
+                .map(|image| OrientedImage { image, orientation: designcraft_images::orientation(&data) }),
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
             // as four-colour black). PDF/A exports are RGB only.
             Some(craft_image_codecs::Format::Tiff) if !self.rgb_only && designcraft_images::is_cmyk_tiff(&data) => match cmyk_tiff(&data, mode) {
@@ -179,7 +183,7 @@ impl Exporter<'_> {
                     lossless(&data, fmt, mode)
                 }
             },
-            _ if self.opts.compress_images => recompress(&data, mode).or_else(|| lossless(&data, fmt, mode)),
+            _ if self.opts.compress_images => recompress(&data, mode).map(OrientedImage::upright).or_else(|| lossless(&data, fmt, mode)),
             _ => lossless(&data, fmt, mode),
         };
         if img.is_none() {
@@ -232,9 +236,11 @@ impl Exporter<'_> {
             return;
         }
         let Some(img) = self.placed_image(g, to_page) else { return };
-        let Some(size) = Size::from_wh(g.size.0.max(1e-3) as f32, g.size.1.max(1e-3) as f32) else { return };
-        s.push_transform(&tf(g.xf));
-        s.draw_image(img, size);
+        // The frame holds the upright image, as the canvas shows it (#3212).
+        let ((w, h), upright) = upright_placement(img.orientation, (g.size.0.max(1e-3), g.size.1.max(1e-3)));
+        let Some(size) = Size::from_wh(w as f32, h as f32) else { return };
+        s.push_transform(&tf(g.xf * upright));
+        s.draw_image(img.image, size);
         s.pop();
     }
 

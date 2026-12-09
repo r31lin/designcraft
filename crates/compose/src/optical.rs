@@ -3,19 +3,23 @@
 //!
 //! The font's own kern pairs are not used (Optical replaces Metrics, as in InDesign). Instead,
 //! each glyph's ink is sampled into horizontal bands across the em, and for each pair the white
-//! between the two glyphs is read band by band from about the cap height to the baseline: the gap
-//! between the inks where both glyphs have some, a glyph's own side bearing plus some depth where
-//! only one has (the open side of `T`, `r`, `.`). Each band counts up to a limited depth, so a
-//! deep hollow counts little more than a moderately open one. The pair then moves towards one
-//! target, the same fraction of the em in every font, a little wider for wide fonts (measured by
-//! the advance of `n`). Open pairs close up harder than tight ones open; a pair never comes closer
-//! than a small gap between the inks, and never moves by more than part of the em.
+//! between the two glyphs is read band by band from about 0.87 em above the baseline (so
+//! ascenders and accents above the cap height count) down to the baseline: the gap between the
+//! inks where both glyphs have some, a glyph's own side bearing plus some depth where only one
+//! has (the open side of `T`, `r`, `.`); a glyph with no usable outline is not measured, so its
+//! pairs keep their spacing. Each band counts up to a limited depth, so a deep hollow counts
+//! little more than a moderately open one. The pair then moves towards one target, the same
+//! fraction of the em in every font, a little wider for wide fonts (measured by the advance of
+//! `n`). Per unit of excess or shortfall a tight pair opens further than an open one closes, but
+//! very open pairs get an extra close-up and a wider cap, so they close up harder overall; a pair
+//! never comes closer than a small gap between the inks, and never moves by more than part of
+//! the em.
 //!
 //! The constants are fitted to how InDesign sets ten text faces (sans and serif, regular and
 //! bold) under Optical, read from its kerning values: most text pairs, `nn` included, close up a
 //! little, `AV`, `To` and `P.` close up a lot, and pairs whose inks nearly touch (`VW`) open.
 //!
-//! Profiles are cached per (face, glyph) and the target per face, so body text in Optical costs
+//! Profiles are cached per (face, glyph), so body text in Optical costs
 //! one outline walk per distinct glyph.
 
 use std::collections::HashMap;
@@ -31,7 +35,8 @@ use crate::shape::Glyph;
 const BANDS: usize = 28;
 const TOP: f64 = -1.0;
 const BOTTOM: f64 = 0.3;
-/// The bands whose centre lies in this zone are measured (em, y-down): cap height to baseline.
+/// The bands whose centre lies in this zone are measured (em, y-down): about 0.87 em above the
+/// baseline (above the cap height) to the baseline.
 const ZONE: (f64, f64) = (-0.868, 0.027);
 /// The white a band counts at most, in em, and the deeper limit of the open-pair term.
 const DEPTH: f64 = 0.218;
@@ -150,12 +155,23 @@ impl Profile {
         Profile { bands }
     }
 
+    /// Whether the glyph could be measured: it has ink in some band of the em. A glyph without a
+    /// usable outline (none in the font, or one [`Profile::of`] rejects) has none, and its empty
+    /// bands are no white: they say nothing about its shape.
+    pub fn measurable(&self) -> bool {
+        self.bands.iter().any(Option::is_some)
+    }
+
     /// The white between `self` (set first, advancing `adv`) and `next` over the measured zone, in
     /// font units: the mean over the bands of the white up to `DEPTH`, the same up to `DEEP`, and
     /// the smallest gap between the inks (infinite where they share no band). A band where one
-    /// glyph has no ink counts the other's side bearing and some depth; `None` when neither glyph
-    /// has ink in the zone.
+    /// glyph has no ink counts the other's side bearing and some depth; `None` when either glyph
+    /// is not [measurable](Profile::measurable) (the pair keeps its spacing) or neither has ink in
+    /// the zone.
     pub fn white(&self, next: &Profile, adv: f64, upem: f64) -> Option<(f64, f64, f64)> {
+        if !self.measurable() || !next.measurable() {
+            return None;
+        }
         let (depth, deep) = (DEPTH * upem, DEEP * upem);
         let (mut near, mut far, mut n, mut min) = (0.0, 0.0, 0usize, f64::INFINITY);
         for (i, (a, b)) in self.bands.iter().zip(next.bands.iter()).enumerate() {
@@ -181,6 +197,8 @@ impl Profile {
     }
 }
 
+static TARGETS: LazyLock<RwLock<HashMap<u32, f64>>> = LazyLock::new(Default::default);
+
 static PROFILES: LazyLock<RwLock<HashMap<(u32, u32), Arc<Profile>>>> = LazyLock::new(Default::default);
 
 fn profile_of(db: &ScopedFonts<'_>, face: &FontFace, gid: u32) -> Arc<Profile> {
@@ -199,9 +217,18 @@ fn profile_of(db: &ScopedFonts<'_>, face: &FontFace, gid: u32) -> Arc<Profile> {
 /// The white a pair moves towards, in font units: `TARGET` em, wider for a font whose `n` is
 /// wider than `TARGET_N` em.
 fn target(face: &FontFace) -> f64 {
+    let id = face.id();
+    if let Some(t) = TARGETS.read().unwrap_or_else(PoisonError::into_inner).get(&id) {
+        return *t;
+    }
     let n = face.glyph_for('n');
     let width = if n == 0 { TARGET_N } else { face.advance(n) / face.upem };
-    (TARGET + TARGET_WIDTH * (width - TARGET_N)) * face.upem
+    let t = (TARGET + TARGET_WIDTH * (width - TARGET_N)) * face.upem;
+    let mut w = TARGETS.write().unwrap_or_else(PoisonError::into_inner);
+    if w.len() >= PROFILE_CACHE_MAX {
+        w.clear();
+    }
+    *w.entry(id).or_insert(t)
 }
 
 /// Whether `c` takes part in optical kerning: letters of the Latin, Greek and Cyrillic scripts,
@@ -342,6 +369,25 @@ mod tests {
         // Ink only below the baseline is outside the zone.
         let tail = Profile::of(&rect(0.0, 100.0, 100.0, 250.0), 1000.0);
         assert!(tail.white(&tail, 200.0, 1000.0).is_none());
+    }
+
+    #[test]
+    fn a_glyph_without_a_usable_outline_keeps_its_pairs_spacing() {
+        let stem = Profile::of(&rect(100.0, -700.0, 200.0, 0.0), 1000.0);
+        // No outline in the font, and one drawn far outside the em (rejected): neither is white.
+        let missing = Profile::of(&BezPath::new(), 1000.0);
+        let rejected = Profile::of(&rect(0.0, -9000.0, 100.0, 0.0), 1000.0);
+        for other in [&missing, &rejected] {
+            assert!(!other.measurable());
+            assert!(stem.white(other, 300.0, 1000.0).is_none(), "the inked glyph before it is not kerned");
+            assert!(other.white(&stem, 300.0, 1000.0).is_none(), "the inked glyph after it is not kerned");
+        }
+        // A measurable glyph with no ink in the zone (a low rule) still leaves the stem's open
+        // side, which closes up.
+        let low = Profile::of(&rect(0.0, 100.0, 300.0, 150.0), 1000.0);
+        assert!(low.measurable());
+        let (near, far, min) = stem.white(&low, 300.0, 1000.0).unwrap();
+        assert!(adjustment(100.0, near, far, min, 1000.0) < 0.0);
     }
 
     #[test]
