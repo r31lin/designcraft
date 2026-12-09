@@ -233,6 +233,8 @@ fn sections_hash(doc: &Document) -> u64 {
     for s in &doc.sections {
         (s.start, s.start_number, s.style as u8, &s.prefix, &s.marker, s.include_prefix).hash(&mut h);
     }
+    // Where a book puts a document whose numbering continues: every page name follows it.
+    doc.settings.book_page_start.hash(&mut h);
     h.finish()
 }
 

@@ -6382,7 +6382,7 @@ fn only_exactly_generated_cross_reference_text_is_regenerated() {
         let st = d.story_mut(sid).unwrap();
         let end = st.len();
         st.insert(end, " ");
-        let x = designcraft_doc::CrossRef { target, format: "Page".into(), text: Some(t.into()), page: Some("1".into()) };
+        let x = designcraft_doc::CrossRef { target, format: "Page".into(), text: Some(t.into()), page: Some("1".into()), external: None };
         st.insert_xref(end + 1, x);
     }
     d.check().unwrap();
@@ -6467,7 +6467,7 @@ See
     let st = d.story_mut(sid).unwrap();
     let target = st.insert_anchor(0, "Target");
     let at = st.len() - 1;
-    st.insert_xref(at, designcraft_doc::CrossRef { target, format: "Page".into(), text: None, page: Some("3".into()) });
+    st.insert_xref(at, designcraft_doc::CrossRef { target, format: "Page".into(), text: None, page: Some("3".into()), external: None });
     let stale = zip_text(&export_idml(&d), "Stories/");
     assert!(stale.contains(r#"ResultText="3""#), "the page last shown: {stale}");
     let opts = ExportOptions { xref_pages: [(target, "150".to_string())].into(), ..Default::default() };
@@ -6593,4 +6593,49 @@ fn cell_clip_flags_round_trip_through_idml() {
         let clip_of = |doc: &Document| doc.styles.cell.iter().find(|s| s.name == name).unwrap().clip;
         assert_eq!(clip_of(&back), clip_of(&d), "{name}");
     }
+}
+
+/// A chapter of a book keeps what the book needs through IDML: its numbering continues from the
+/// previous document, its destinations keep the keys other documents name them by, and a
+/// cross-reference into another document keeps that document and key with the page it shows.
+#[test]
+fn a_book_chapter_keeps_continued_numbering_destination_keys_and_links_to_other_documents() {
+    let mut d = Document::new(&NewDocument::default());
+    d.sections[0].start_number = None;
+    let lid = d.default_layer();
+    let (_, sid) = d.add_text_frame(SpreadRef::Doc(0), Rect::new(40.0, 40.0, 400.0, 400.0), lid, "Results\nSee", ParaFormat::default()).unwrap();
+    let target = d.paragraph_anchor(sid, 0).unwrap();
+    {
+        let st = d.story_mut(sid).unwrap();
+        let a = st.anchors.iter_mut().find(|a| a.id == target).unwrap();
+        std::sync::Arc::make_mut(a).key = Some(343);
+        let end = st.len();
+        st.insert(end, " ");
+        let external = designcraft_doc::ExternalTarget {
+            document: "Chapter 2.indd".into(),
+            key: 1140,
+            items: vec![("string".into(), "Chapter 2.indd".into()), ("string".into(), "Macintosh HD".into()), ("long".into(), "84967".into())],
+        };
+        let x = designcraft_doc::CrossRef { target: 0, format: "Page".into(), text: Some("<pageNum />".into()), page: Some("611".into()), external: Some(external) };
+        st.insert_xref(end + 1, x);
+    }
+    d.xref_formats.push(designcraft_doc::XrefFormat { name: "Page".into(), definition: "<pageNum />".into() });
+    d.check().unwrap();
+    let bytes = export_idml(&d);
+    let map = zip_text(&bytes, "designmap.xml");
+    assert!(map.contains(r#"ContinueNumbering="true""#), "{map}");
+    assert!(map.contains(r#"<ListItem type="string">Chapter 2.indd</ListItem>"#) && map.contains(r#"DestinationUniqueKey="1140""#), "{map}");
+    let stories = zip_text(&bytes, "Stories/");
+    assert!(stories.contains(r#"DestinationUniqueKey="343""#), "{stories}");
+    assert!(stories.contains(r#"ResultText="611""#), "{stories}");
+
+    let back = import_idml(&bytes).unwrap();
+    back.check().unwrap();
+    assert_eq!(back.sections[0].start_number, None, "the first section still continues");
+    let s = back.stories.values().find(|s| !s.xrefs.is_empty()).unwrap();
+    assert_eq!(s.anchors.iter().filter_map(|a| a.key).collect::<Vec<_>>(), [343]);
+    let x = &s.xrefs[0];
+    let e = x.external.as_ref().expect("still a link into the other document");
+    assert_eq!((e.document.as_str(), e.key, e.items.len()), ("Chapter 2.indd", 1140, 3));
+    assert_eq!(x.page.as_deref(), Some("611"));
 }

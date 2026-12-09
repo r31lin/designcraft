@@ -16,6 +16,7 @@ mod sections;
 pub(crate) use pages::resize_pages;
 pub use registry::specs;
 pub use sections::chapter_numbering;
+pub(crate) use sections::start_number;
 
 #[cfg(test)]
 #[path = "parent_delete_tests.rs"]

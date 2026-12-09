@@ -103,7 +103,9 @@ struct Ex<'a> {
     /// Item id → (prev frame, next frame) for threaded text frames.
     threads: HashMap<u64, (Option<u64>, Option<u64>)>,
     /// Cross-reference sources written so far: (Self, target anchor).
-    xref_sources: Vec<(String, u64)>,
+    /// Cross-reference sources: their `Self`, destination anchor, and the destination when it is
+    /// in another document of a book.
+    xref_sources: Vec<(String, u64, Option<designcraft_doc::ExternalTarget>)>,
     /// `HyperlinkTextSource`s written into the stories: (Self, index in `Document::hyperlinks`).
     /// A link whose text crosses a paragraph gets one source per paragraph, since the element
     /// nests inside a `ParagraphStyleRange` (#1446).

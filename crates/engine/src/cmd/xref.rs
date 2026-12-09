@@ -41,7 +41,171 @@ pub fn specs() -> Vec<CommandSpec> {
             define_format
         ),
         cmd!("xref.setFormat", "Set Cross-Reference Format", [], None, "{story, index, format}", has_doc, set_format),
+        cmd!(
+            query "xref.external",
+            "Cross-References to Other Documents",
+            [],
+            None,
+            "{} → [{document, key, page, count}] — cross-references whose destination is in another document of a book (in text, table cells and footnotes), by destination: the file InDesign names, the destination's key there, the page they show",
+            has_doc,
+            list_external
+        ),
+        cmd!(
+            "xref.setExternalPages",
+            "Update Cross-References to Other Documents",
+            [],
+            None,
+            "{pages: [{document, key, page}]} — the page each cross-reference to that destination of another document shows (a book's pagination tells it; file names match without case) → {updated}",
+            has_doc,
+            set_external_pages
+        ),
+        cmd!(
+            query "anchor.keys",
+            "Destinations by Key",
+            [],
+            None,
+            "{} → [{key, id, name, page, pageIndex}] — the text anchors that came with a key from their file (InDesign's DestinationUniqueKey, by which other documents of a book name them), in text, table cells and footnotes, with the page each is on",
+            has_doc,
+            anchor_keys
+        ),
+        cmd!(
+            query "layout.pageNumbering",
+            "Page Numbering",
+            [],
+            None,
+            "{} → {pages, continues, startNumber, bookPageStart, names} — whether the first section continues the numbering of the document before it in a book (else the number it starts at), the number a book gave it, and every page's name",
+            has_doc,
+            page_numbering
+        ),
+        cmd!(
+            "layout.bookPageStart",
+            "Book Page Start",
+            [],
+            None,
+            "{start: n | null} — the page number the book gives this document when its first section continues the numbering (null: 1, as outside a book); page names, page number markers and cross-references follow → {names}",
+            has_doc,
+            set_book_page_start
+        ),
     ]
+}
+
+/// Every text of `st` that holds cross-references and anchors: the story, its table cells (those
+/// of tables in cells included) and its footnotes.
+fn texts_of(st: &designcraft_doc::Story) -> Vec<&designcraft_doc::Story> {
+    let mut out = vec![st];
+    out.extend(st.cell_stories());
+    for n in &st.notes {
+        out.push(&n.text);
+        out.extend(n.text.cell_stories());
+    }
+    out
+}
+
+fn list_external(s: &mut Session, _: &Value) -> Result<Value> {
+    let d = &s.doc()?.doc;
+    let mut seen: std::collections::BTreeMap<(String, u64), (Option<String>, usize)> = Default::default();
+    for st in d.stories.values() {
+        for t in texts_of(st) {
+            for x in t.xrefs.iter().filter_map(|x| Some((x.external.as_ref()?, x.page.clone()))) {
+                let entry = seen.entry((x.0.document.clone(), x.0.key)).or_insert((x.1.clone(), 0));
+                entry.1 += 1;
+            }
+        }
+    }
+    Ok(Value::Array(
+        seen.into_iter().map(|((document, key), (page, count))| json!({"document": document, "key": key, "page": page, "count": count})).collect(),
+    ))
+}
+
+fn set_external_pages(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "xref.setExternalPages";
+    let list = p.get("pages").and_then(Value::as_array).ok_or_else(|| bad(ID, "`pages` must be a list of {document, key, page}"))?;
+    let mut pages = std::collections::HashMap::new();
+    for e in list {
+        let document = e.get("document").and_then(Value::as_str).ok_or_else(|| bad(ID, "each page needs `document`"))?;
+        let key = e.get("key").and_then(Value::as_u64).ok_or_else(|| bad(ID, "each page needs `key`"))?;
+        let page = match e.get("page") {
+            Some(Value::String(t)) => t.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => return Err(bad(ID, "each page needs `page`")),
+        };
+        pages.insert((document.to_lowercase(), key), page);
+    }
+    let wants = |x: &CrossRef| x.external.as_ref().and_then(|e| pages.get(&(e.document.to_lowercase(), e.key))).is_some_and(|pg| x.page.as_ref() != Some(pg));
+    let mut updated = 0usize;
+    s.edit(|d, _| {
+        let ids: Vec<StoryId> = d.stories.keys().copied().collect();
+        for sid in ids {
+            let Some(st) = d.story(sid) else { continue };
+            if !texts_of(st).iter().any(|t| t.xrefs.iter().any(|x| wants(x))) {
+                continue;
+            }
+            let st = d.story_mut(sid).ok_or(designcraft_doc::DocError::NoStory(sid))?;
+            let mut set = |t: &mut designcraft_doc::Story| {
+                for x in &mut t.xrefs {
+                    if wants(x) {
+                        let x = std::sync::Arc::make_mut(x);
+                        let e = x.external.as_ref().map(|e| (e.document.to_lowercase(), e.key));
+                        x.page = e.and_then(|e| pages.get(&e).cloned());
+                        updated += 1;
+                    }
+                }
+            };
+            set(st);
+            st.edit_cell_stories(&|t: &designcraft_doc::Story| t.xrefs.iter().any(|x| wants(x)), &mut set);
+            for n in &mut st.notes {
+                if n.text.xrefs.iter().any(|x| wants(x)) || n.text.cell_stories().iter().any(|t| t.xrefs.iter().any(|x| wants(x))) {
+                    let n = std::sync::Arc::make_mut(n);
+                    set(&mut n.text);
+                    n.text.edit_cell_stories(&|t: &designcraft_doc::Story| t.xrefs.iter().any(|x| wants(x)), &mut set);
+                }
+            }
+            st.rev = st.rev.wrapping_add(1);
+        }
+        Ok(())
+    })?;
+    Ok(json!({"updated": updated}))
+}
+
+fn anchor_keys(s: &mut Session, _: &Value) -> Result<Value> {
+    let d = s.doc()?.doc.clone();
+    let index = s.cache.xref_index(&d);
+    let mut out = Vec::new();
+    for st in d.stories.values() {
+        for t in texts_of(st) {
+            for a in t.anchors.iter().filter(|a| a.key.is_some()) {
+                out.push(json!({"key": a.key, "id": a.id, "name": a.name, "page": index.page(a.id), "pageIndex": index.page_index(a.id)}));
+            }
+        }
+    }
+    Ok(Value::Array(out))
+}
+
+fn page_numbering(s: &mut Session, _: &Value) -> Result<Value> {
+    let d = &s.doc()?.doc;
+    let first = d.sections.iter().filter(|x| x.start == 0).last();
+    Ok(json!({
+        "pages": d.page_count(),
+        "continues": first.is_none_or(|x| x.start_number.is_none()),
+        "startNumber": first.and_then(|x| x.start_number),
+        "bookPageStart": d.settings.book_page_start,
+        "names": (0..d.page_count()).map(|i| d.page_name(i)).collect::<Vec<_>>(),
+    }))
+}
+
+fn set_book_page_start(s: &mut Session, p: &Value) -> Result<Value> {
+    const ID: &str = "layout.bookPageStart";
+    let start = match p.get("start") {
+        None => return Err(bad(ID, "`start` required (a page number, or null)")),
+        Some(Value::Null) => None,
+        Some(v) => Some(super::layout::start_number(ID, "start", v)?),
+    };
+    s.edit(|d, _| {
+        d.settings.book_page_start = start;
+        Ok(())
+    })?;
+    let d = &s.doc()?.doc;
+    Ok(json!({"names": (0..d.page_count()).map(|i| d.page_name(i)).collect::<Vec<_>>()}))
 }
 
 fn in_story_text(s: &Session) -> std::result::Result<(), String> {
@@ -498,5 +662,43 @@ mod tests {
         // A mark over the first character does not shorten the link to that character.
         let marked = width(true);
         assert!((marked - plain).abs() < 1.0, "the link still covers its words: {marked} vs {plain}");
+    }
+
+    /// A book chapter: it starts where the book puts it, and its links into other documents show
+    /// the pages the book gives their destinations.
+    #[test]
+    fn a_book_sets_the_start_page_and_the_pages_of_links_into_other_documents() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 3, "facingPages": false})).unwrap();
+        let sp = s.doc().unwrap().doc.page_loc(1).unwrap().0;
+        let r = s.execute("frame.create", &json!({"spread": sp, "rect": [72, 72, 400, 200], "content": "text", "text": "Results"})).unwrap();
+        let head = s.doc().unwrap().doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        let r = s.execute("frame.create", &json!({"rect": [72, 72, 400, 200], "content": "text", "text": "See ."})).unwrap();
+        let src = s.doc().unwrap().doc.item(designcraft_doc::ItemId(r["id"].as_u64().unwrap())).unwrap().text_frame().unwrap().story;
+        s.edit(|d, _| {
+            d.sections[0].start_number = None;
+            let anchor = d.paragraph_anchor(head, 0).unwrap();
+            let st = d.story_mut(head).unwrap();
+            let a = st.anchors.iter_mut().find(|a| a.id == anchor).unwrap();
+            std::sync::Arc::make_mut(a).key = Some(343);
+            let external = designcraft_doc::ExternalTarget { document: "Chapter 2.indd".into(), key: 1140, items: vec![] };
+            let x = CrossRef { text: Some("p. <pageNum />".into()), page: Some("7".into()), external: Some(external), ..Default::default() };
+            d.story_mut(src).unwrap().insert_xref(4, x);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.execute("anchor.keys", &json!({})).unwrap()[0]["page"], "2");
+        let n = s.execute("layout.pageNumbering", &json!({})).unwrap();
+        assert_eq!((n["pages"].as_u64(), n["continues"].as_bool()), (Some(3), Some(true)));
+        let r = s.execute("layout.bookPageStart", &json!({"start": 359})).unwrap();
+        assert_eq!(r["names"], json!(["359", "360", "361"]));
+        let keys = s.execute("anchor.keys", &json!({})).unwrap();
+        assert_eq!((keys[0]["key"].as_u64(), keys[0]["page"].as_str(), keys[0]["pageIndex"].as_u64()), (Some(343), Some("360"), Some(1)));
+        assert_eq!(s.execute("xref.external", &json!({})).unwrap(), json!([{"document": "Chapter 2.indd", "key": 1140, "page": "7", "count": 1}]));
+        let r = s.execute("xref.setExternalPages", &json!({"pages": [{"document": "chapter 2.INDD", "key": 1140, "page": "611"}]})).unwrap();
+        assert_eq!(r["updated"], 1);
+        assert_eq!(s.execute("xref.list", &json!({})).unwrap()[0]["text"], "p. 611");
+        // Already showing that page: nothing to update.
+        assert_eq!(s.execute("xref.setExternalPages", &json!({"pages": [{"document": "Chapter 2.indd", "key": 1140, "page": 611}]})).unwrap()["updated"], 0);
     }
 }

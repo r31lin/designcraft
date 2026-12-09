@@ -401,7 +401,7 @@ fn bounding_box_crops_recorded_with_different_boxes_keep_their_own_assets() {
     d.compact_assets();
     assert_eq!(d.assets.len(), 2, "compaction keeps the two boxes apart");
 
-    let out = export_idml_with(&d, &ExportOptions { embed_images: false });
+    let out = export_idml_with(&d, &ExportOptions { embed_images: false, ..Default::default() });
     let spread = super::zip_text(&out, "Spreads/");
     for bounds in
         [r#"<GraphicBounds Left="90" Top="522" Right="130" Bottom="552"/>"#, r#"<GraphicBounds Left="80" Top="512" Right="120" Bottom="542"/>"#]

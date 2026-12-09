@@ -397,7 +397,12 @@ impl<'a> Ex<'a> {
                     flush_content(&mut pending, &mut out);
                     let k = marks.anchor.partition_point(|&at| at < seg_start + ci);
                     if let Some(a) = s.anchors.get(k) {
-                        out.push(Node::El(crate::xml::from_craft(craft_idml::model::StoryAnchor::destination_el(a.id, &a.name))));
+                        let mut el = crate::xml::from_craft(craft_idml::model::StoryAnchor::destination_el(a.id, &a.name));
+                        // The key it came with: other documents of a book name it by that key.
+                        if let Some(key) = a.key {
+                            el.set("DestinationUniqueKey", key);
+                        }
+                        out.push(Node::El(el));
                     }
                 } else if ch == designcraft_doc::OBJECT_MARK {
                     // An anchored object: the item inside the range with its anchoring settings.
@@ -436,7 +441,7 @@ impl<'a> Ex<'a> {
                             crate::xml::to_craft(&c),
                         ));
                         csrs.push(src);
-                        self.xref_sources.push((me, x.target));
+                        self.xref_sources.push((me, x.target, x.external.clone()));
                     }
                 } else if let Some(vi) = designcraft_doc::vars::var_index(ch) {
                     flush_text(&mut cur, &mut pending);

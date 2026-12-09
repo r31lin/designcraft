@@ -192,15 +192,26 @@ impl<'a> Ex<'a> {
                 root.push(crate::xml::from_craft(craft_idml::model::hyperlink_el(&self.fresh(), &h.name, &src, &dest, true, h.id)));
             }
         }
-        for (src, target) in self.xref_sources.clone() {
-            root.push(crate::xml::from_craft(craft_idml::model::hyperlink_el(
-                &self.fresh(),
-                "Cross-Reference",
-                &src,
-                &craft_idml::model::StoryAnchor::destination_self(target),
-                false,
-                target,
-            )));
+        for (src, target, external) in self.xref_sources.clone() {
+            let me = self.fresh();
+            let el = match external {
+                Some(external) => external_xref_link(&me, &src, &external),
+                None => {
+                    // The anchor's own key when it came with one, as its destination writes it.
+                    let key = d.anchor(target).and_then(|a| a.key).unwrap_or(target);
+                    let mut el = crate::xml::from_craft(craft_idml::model::hyperlink_el(
+                        &me,
+                        "Cross-Reference",
+                        &src,
+                        &craft_idml::model::StoryAnchor::destination_self(target),
+                        false,
+                        key,
+                    ));
+                    el.set("DestinationUniqueKey", key & 0xFFFF_FFFF);
+                    el
+                }
+            };
+            root.push(el);
         }
         // Root colour group: the Swatches panel order.
         let mut seen = HashSet::new();
@@ -221,6 +232,31 @@ impl<'a> Ex<'a> {
 pub(super) const CONTAINER: &str = craft_idml::CONTAINER_XML;
 
 /// A cross-reference format as InDesign building blocks.
+/// A cross-reference's `Hyperlink` into another document of a book: the destination as the list
+/// InDesign wrote (file name, volume, ids), the key of the destination in that file.
+fn external_xref_link(me: &str, src: &str, external: &designcraft_doc::ExternalTarget) -> El {
+    let items: Vec<(String, String)> = if external.items.is_empty() {
+        vec![("string".into(), external.document.clone())]
+    } else {
+        external.items.clone()
+    };
+    let mut list = El::new("Destination").attr("type", "list");
+    for (kind, value) in items {
+        list.push(El::new("ListItem").attr("type", kind).text(value));
+    }
+    El::new("Hyperlink")
+        .attr("Self", me)
+        .attr("Name", "Cross-Reference")
+        .attr("Source", src)
+        .attr("Visible", "false")
+        .attr("Highlight", "None")
+        .attr("Width", "Thin")
+        .attr("BorderStyle", "Solid")
+        .attr("Hidden", "false")
+        .attr("DestinationUniqueKey", external.key)
+        .child(El::new("Properties").child(list))
+}
+
 fn xref_format_el(i: usize, f: &designcraft_doc::XrefFormat) -> El {
     let me = xref_format_self(i);
     crate::xml::from_craft(craft_idml::model::CrossReferenceFormatValues::to_el(&me, &f.name, &f.definition))

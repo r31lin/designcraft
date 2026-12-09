@@ -72,7 +72,7 @@ pub use stories::StoryMap;
 pub use story::*;
 pub use styles::*;
 pub use table::*;
-pub use xref::{ANCHOR_MARK, CrossRef, TextAnchor, XREF_MARK, XrefFormat};
+pub use xref::{ANCHOR_MARK, CrossRef, ExternalTarget, TextAnchor, XREF_MARK, XrefFormat};
 
 use designcraft_color::Swatch;
 use designcraft_geom::Unit;
@@ -526,6 +526,11 @@ pub struct DocSettings {
     pub chapter_style: NumberStyle,
     /// Where the chapter number comes from.
     pub chapter_source: ChapterSource,
+    /// The page number a book gives this document when its first section continues the
+    /// numbering (InDesign's Automatic Page Numbering): the document then starts at this number
+    /// (1 when not in a book). Not written to IDML, where the book works it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub book_page_start: Option<u32>,
     /// Object › Effects › Global Light: the angle (degrees) shadows that use it share.
     pub global_light: f64,
     /// Preferences › Advanced Type: superscript and subscript size and position (percent of the
@@ -731,6 +736,7 @@ impl Default for DocSettings {
             chapter_number: 1,
             chapter_style: NumberStyle::Arabic,
             chapter_source: ChapterSource::Automatic,
+            book_page_start: None,
             global_light: 120.0,
             advanced_type: AdvancedType::default(),
             blend_space: BlendSpace::Cmyk,
@@ -1383,13 +1389,19 @@ impl Document {
             let into = u32::try_from(abs - sec.start).unwrap_or(u32::MAX).saturating_add(offset);
             match sec.start_number {
                 Some(n) => return n.saturating_add(into),
-                None if sec.start == 0 => return into.saturating_add(1),
+                None if sec.start == 0 => return into.saturating_add(self.first_continued_number()),
                 None => {
                     offset = into.saturating_add(1);
                     abs = sec.start - 1;
                 }
             }
         }
+    }
+
+    /// The number of the first page when the first section continues the numbering: where the
+    /// book puts the document ([`DocSettings::book_page_start`]), or 1.
+    fn first_continued_number(&self) -> u32 {
+        self.settings.book_page_start.unwrap_or(1).max(1)
     }
 
     /// [`Self::page_number`] of pages `0..count` in one pass (a document of continuing sections
@@ -1410,7 +1422,7 @@ impl Document {
                         Some(n) => n.saturating_add(into),
                         None => match sec.start.checked_sub(1).and_then(|p| nums.get(p)) {
                             Some(prev) => prev.saturating_add(into).saturating_add(1),
-                            None => into.saturating_add(1),
+                            None => into.saturating_add(self.first_continued_number()),
                         },
                     }
                 }

@@ -775,3 +775,17 @@ fn move_pages_preserves_entire_moved_numbered_sections() {
     assert_eq!(d.sections.len(), 3);
     assert_eq!(d.sections[0].start, 0);
 }
+
+/// A document whose first section continues the numbering starts where its book puts it.
+#[test]
+fn a_continuing_first_section_starts_at_the_books_page() {
+    let mut d = Document::new(&NewDocument { pages: 3, facing_pages: false, ..Default::default() });
+    d.sections[0].start_number = None;
+    assert_eq!((0..3).map(|i| d.page_name(i)).collect::<Vec<_>>(), ["1", "2", "3"]);
+    d.settings.book_page_start = Some(359);
+    assert_eq!((0..3).map(|i| d.page_name(i)).collect::<Vec<_>>(), ["359", "360", "361"]);
+    assert_eq!(d.page_numbers(3), [359, 360, 361]);
+    // A section of its own number is not moved by the book.
+    d.sections[0].start_number = Some(5);
+    assert_eq!(d.page_name(0), "5");
+}

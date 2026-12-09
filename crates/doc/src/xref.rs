@@ -27,6 +27,25 @@ pub struct TextAnchor {
     pub id: u64,
     /// Shown in the Hyperlinks panel; paragraph destinations get a generated name.
     pub name: String,
+    /// The destination's key in the file it came from (InDesign's `DestinationUniqueKey`): other
+    /// documents of a book name it by this key, so it is written back unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<u64>,
+}
+
+/// A cross-reference to text in another document of a book: InDesign names the destination by
+/// that document's file name and the destination's key there ([`TextAnchor::key`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalTarget {
+    /// The other document's file name, e.g. `Chapter 2.indd`.
+    pub document: String,
+    /// The destination's key in that document.
+    pub key: u64,
+    /// The destination as InDesign wrote it (each list item's type and value), written back
+    /// unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -40,9 +59,13 @@ pub struct CrossRef {
     /// it is updated): shown as is, except that each `<pageNum />` shows the destination's page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
-    /// The page last shown (for edited text whose destination is gone).
+    /// The page last shown (for edited text whose destination is gone, and for a destination in
+    /// another document, which only a book can tell).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// The destination when it is in another document of a book (`target` is then 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external: Option<ExternalTarget>,
 }
 
 /// The `<pageNum />` building block, as it appears in [`CrossRef::text`].
@@ -250,7 +273,7 @@ impl Story {
             let k = self.marks_before(ANCHOR_MARK, pos);
             for i in 0..n {
                 let id = self.next_anchor_id();
-                self.anchors.insert(k + i, Arc::new(TextAnchor { id, name: format!("Anchor {}", id & 0xFF_FFFF) }));
+                self.anchors.insert(k + i, Arc::new(TextAnchor { id, name: format!("Anchor {}", id & 0xFF_FFFF), key: None }));
             }
         }
         let n = text.matches(XREF_MARK).count();
@@ -329,7 +352,7 @@ impl Story {
         }
         while self.anchors.len() < n {
             let id = self.next_anchor_id();
-            self.anchors.push(Arc::new(TextAnchor { id, name: format!("Anchor {}", id & 0xFF_FFFF) }));
+            self.anchors.push(Arc::new(TextAnchor { id, name: format!("Anchor {}", id & 0xFF_FFFF), key: None }));
         }
         let n = self.text.matches(XREF_MARK).count();
         self.xrefs.truncate(n);

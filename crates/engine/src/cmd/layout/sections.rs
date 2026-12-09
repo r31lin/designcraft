@@ -1,7 +1,7 @@
 use super::{Result, Session, Value, bad, json};
 
 /// A start page number parameter: a whole number in 1..=[`designcraft_doc::MAX_PAGE_NUMBER`].
-pub(super) fn start_number(cmd: &str, key: &str, v: &Value) -> Result<u32> {
+pub(crate) fn start_number(cmd: &str, key: &str, v: &Value) -> Result<u32> {
     v.as_u64()
         .and_then(|n| u32::try_from(n).ok())
         .filter(|n| (1..=designcraft_doc::MAX_PAGE_NUMBER).contains(n))

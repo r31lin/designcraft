@@ -70,7 +70,7 @@ impl<'r> Importer<'r> {
         // A table cell's or footnote's text has no story id of its own: its anchors take ids no
         // other anchor has, and its cross-references are found again by a placeholder target.
         let inner = id.0 == 0;
-        for (k, (me, name)) in anchors.into_iter().enumerate() {
+        for (k, (me, name, key)) in anchors.into_iter().enumerate() {
             let aid = if inner { self.alloc() } else { (id.0 << 24) | (k as u64 + 1) };
             // A cell's or a footnote's anchor takes an id of its own, so cross-references find
             // it; hyperlinks can't point at it yet and are dropped with a warning.
@@ -78,7 +78,7 @@ impl<'r> Importer<'r> {
                 self.nested_anchors.insert(me.clone());
             }
             self.anchor_ids.insert(me, aid);
-            anchor_list.push(Arc::new(designcraft_doc::TextAnchor { id: aid, name }));
+            anchor_list.push(Arc::new(designcraft_doc::TextAnchor { id: aid, name, key }));
         }
         let mut xref_list = Vec::new();
         for (k, x) in xrefs.into_iter().enumerate() {
@@ -95,7 +95,7 @@ impl<'r> Importer<'r> {
             // exactly is dropped to be generated again (`drop_generated_xref_text`), and text
             // typed over it is kept, as InDesign shows it until the cross-reference is updated.
             let saved = !x.text.is_empty();
-            xref_list.push(Arc::new(designcraft_doc::CrossRef { target, format, text: saved.then_some(x.text), page: x.page.filter(|_| saved) }));
+            xref_list.push(Arc::new(designcraft_doc::CrossRef { target, format, text: saved.then_some(x.text), page: x.page.filter(|_| saved), external: None }));
         }
         let optical_margin = designcraft_doc::OpticalMargin {
             on: source.optical_margin_enabled(),
@@ -319,7 +319,8 @@ impl<'r> Importer<'r> {
                     }
                 }
                 craft_idml::model::TextNode::Anchor(anchor) => {
-                    b.anchors.push((anchor.self_id().unwrap_or("").to_string(), anchor.label().unwrap_or("Anchor").to_string()));
+                    let key = anchor.values.get("DestinationUniqueKey").and_then(|k| k.trim().parse().ok());
+                    b.anchors.push((anchor.self_id().unwrap_or("").to_string(), anchor.label().unwrap_or("Anchor").to_string(), key));
                     b.push(&designcraft_doc::ANCHOR_MARK.to_string(), cf);
                 }
                 craft_idml::model::TextNode::PageReference(reference) => {
@@ -499,8 +500,8 @@ struct StoryBuilder {
     after_table: Option<ParaFormat>,
     /// Footnote texts in reference order.
     notes: Vec<Story>,
-    /// Text destinations (Self, name) in order.
-    anchors: Vec<(String, String)>,
+    /// Text destinations (Self, name, `DestinationUniqueKey`) in order.
+    anchors: Vec<(String, String, Option<u64>)>,
     index_refs: Vec<designcraft_doc::IndexRef>,
     xrefs: Vec<XrefSource>,
     /// `HyperlinkTextSource` Self and the byte range of the text it wrapped (#1446).

@@ -488,10 +488,16 @@ impl<'r> Importer<'r> {
             .iter()
             .map(|(p, src)| (*p, dests.get(src.as_str()).and_then(|d| self.anchor_ids.get(d)).copied().unwrap_or(0)))
             .collect();
+        let externals = external_targets(top);
+        let outside: HashMap<u64, designcraft_doc::ExternalTarget> =
+            self.inner_xrefs.iter().filter_map(|(p, src)| Some((*p, externals.get(src.as_str())?.clone()))).collect();
         let resolve = |st: &mut Story| {
             for x in &mut st.xrefs {
                 if let Some(t) = targets.get(&x.target) {
-                    Arc::make_mut(x).target = *t;
+                    let external = outside.get(&x.target).cloned();
+                    let x = Arc::make_mut(x);
+                    x.target = *t;
+                    x.external = external;
                 }
             }
         };
@@ -599,7 +605,14 @@ impl<'r> Importer<'r> {
         }
         self.toc = self.toc_of(top);
         self.place_index_xrefs();
-        // Cross-references point at their hyperlink's destination.
+        // Cross-references point at their hyperlink's destination, in this document or another
+        // one of its book.
+        for (src, external) in external_targets(top) {
+            let Some(&(sid, k)) = self.xref_srcs.get(&src) else { continue };
+            if let Some(x) = self.stories.get_mut(&sid).and_then(|st| st.xrefs.get_mut(k)) {
+                Arc::make_mut(x).external = Some(external);
+            }
+        }
         for h in top_els_of(top, TopKind::Hyperlink) {
             let (Some(src), Some(dest)) = (h.get("Source"), h.prop("Destination")) else { continue };
             let (Some(&(sid, k)), Some(&target)) = (self.xref_srcs.get(src), self.anchor_ids.get(dest.trim())) else { continue };
@@ -639,7 +652,9 @@ impl<'r> Importer<'r> {
             let cont = e.get("ContinueNumbering") != Some("false");
             self.sections.push(Section {
                 start,
-                start_number: if cont && start > 0 { None } else { Some(e.num("PageNumberStart").unwrap_or(1.0).max(1.0) as u32) },
+                // A first section that continues takes its number from the book the document is
+                // in (Automatic Page Numbering), so it stays a continuing one.
+                start_number: if cont { None } else { Some(e.num("PageNumberStart").unwrap_or(1.0).max(1.0) as u32) },
                 style: e.prop("PageNumberStyle").map(|s| names::number_style_in(s.trim())).unwrap_or_default(),
                 prefix: e.get("SectionPrefix").unwrap_or("").to_string(),
                 marker: e.get("Marker").unwrap_or("").to_string(),
@@ -887,4 +902,20 @@ impl<'r> Importer<'r> {
         d.drop_generated_xref_text();
         Ok((d, std::mem::take(&mut self.warnings)))
     }
+}
+
+/// The hyperlinks that lead into another document of a book, by their source: InDesign writes
+/// such a destination as a list (the file name, its volume and ids, …) and names the destination
+/// in that file by the hyperlink's `DestinationUniqueKey`.
+fn external_targets(top: &[TopLevelNode]) -> HashMap<String, designcraft_doc::ExternalTarget> {
+    let mut out = HashMap::new();
+    for h in top_els_of(top, TopKind::Hyperlink) {
+        let Some(src) = h.get("Source") else { continue };
+        let Some(list) = h.prop_el("Destination").filter(|d| d.get("type") == Some("list")) else { continue };
+        let items: Vec<(String, String)> = list.find_all("ListItem").map(|i| (i.get("type").unwrap_or("string").to_string(), i.text_content())).collect();
+        let Some(document) = items.iter().find(|(t, _)| t == "string").map(|(_, v)| v.trim().to_string()).filter(|d| !d.is_empty()) else { continue };
+        let key = h.get("DestinationUniqueKey").and_then(|k| k.trim().parse().ok()).unwrap_or(0);
+        out.insert(src.to_string(), designcraft_doc::ExternalTarget { document, key, items });
+    }
+    out
 }
