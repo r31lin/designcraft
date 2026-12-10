@@ -541,7 +541,7 @@ pub fn specs() -> Vec<CommandSpec> {
             let chapters: Vec<String> = { let _ = b; Vec::new() };
             Ok(json!({"chapters": chapters}))
         }),
-        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?} — every document in order as one PDF → {path, bytes, pages} (no path: {base64, …})", has_book, |s, p| {
+        cmd!(noundo "book.exportPdf", "Export Book to PDF…", [], None, "{path?, standard?, ppi?, compressImages?, maxMiB?} — every document in order as one PDF, its pages numbered as in the book: a document whose numbering continues starts after the one before it, the files stay as they are; the PDF options of file.exportPdf apply to every document; maxMiB raises the budget for the chapters' PDFs held in memory (default 170) → {path, bytes, pages, firstPages} (no path: {base64, …})", has_book, |s, p| {
             let b = s.book.clone().ok_or_else(no_book)?;
             // The same cap the staged updates use, which this path never applied, plus a budget
             // for what it holds: every chapter's whole PDF is kept in memory to be merged, so a
@@ -550,14 +550,39 @@ pub fn specs() -> Vec<CommandSpec> {
             if b.documents.len() > MAX_BATCH_CHAPTERS {
                 return Err(bad("book.exportPdf", format!("a book export supports at most {MAX_BATCH_CHAPTERS} chapters")));
             }
+            let budget = match p.get("maxMiB") {
+                None | Some(Value::Null) => MAX_BOOK_CHAPTER_BYTES,
+                Some(v) => v.as_u64().filter(|m| (1..=1 << 20).contains(m)).ok_or_else(|| bad("book.exportPdf", "`maxMiB`: a whole number of MiB"))? as usize * (1 << 20),
+            };
+            // The PDF options every chapter is exported with: those of file.exportPdf, without
+            // the ones that name this export's own file or one document's pages.
+            let mut options = p.as_object().cloned().unwrap_or_default();
+            for k in ["path", "pages", "maxMiB"] {
+                options.remove(k);
+            }
+            let options = Value::Object(options);
             let mut held = 0usize;
             let mut parts = Vec::new();
+            let mut first_pages = Vec::new();
+            let mut next = 1u32;
             for path in &chapters(&b)? {
                 let mut d = load(path)?;
                 // The chapter's own fonts, for this export (skipped font files are logged).
                 let _fonts = super::file::load_document_fonts(&mut d, path).0;
+                // Numbered as the book numbers it (as InDesign does), for this export only: a
+                // chapter whose first section continues starts after the chapter before it.
+                let own = d.sections.iter().filter(|x| x.start == 0).last().and_then(|x| x.start_number);
+                let start = match own {
+                    Some(n) => n,
+                    None => {
+                        d.settings.book_page_start = Some(next);
+                        next
+                    }
+                };
+                first_pages.push(d.page_name(0));
+                next = start.saturating_add(u32::try_from(d.page_count()).unwrap_or(u32::MAX));
                 let cache = designcraft_compose::Cache::new();
-                let r = designcraft_pdf::export_pdf_with_report(&super::interchange::with_pdf_boxes(&d), &cache, &designcraft_pdf::PdfOptions::default()).map_err(|e| EngineError::Other(e.to_string()))?;
+                let r = super::export::pdf_report(&super::interchange::with_pdf_boxes(&d), &cache, &options)?;
                 // Every page's size from one opening of the chapter's PDF (not one per page).
                 let sizes: Vec<(f32, f32)> =
                     designcraft_render::pdf_page_sizes(&r.bytes).unwrap_or_default().into_iter().map(|(w, h)| (w as f32, h as f32)).collect();
@@ -565,10 +590,10 @@ pub fn specs() -> Vec<CommandSpec> {
                 // Checked as soon as the chapter is exported. A chapter over the budget on its
                 // own is still generated once before it is refused: the exporter answers with one
                 // buffer, so there is no point before this one at which its size is known.
-                if held > MAX_BOOK_CHAPTER_BYTES {
+                if held > budget {
                     return Err(bad(
                         "book.exportPdf",
-                        format!("the book's chapters are more than {} MiB of PDF: export them in parts", MAX_BOOK_CHAPTER_BYTES / (1 << 20)),
+                        format!("the book's chapters are more than {} MiB of PDF: export them in parts, with a lower `ppi`, or a higher `maxMiB`", budget / (1 << 20)),
                     ));
                 }
                 parts.push((r.bytes, sizes));
@@ -579,9 +604,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 Some(path) => {
                     #[cfg(not(target_arch = "wasm32"))]
                     crate::io::write_file(path, &bytes).map_err(EngineError::Other)?;
-                    Ok(json!({"path": path, "bytes": bytes.len(), "pages": pages}))
+                    Ok(json!({"path": path, "bytes": bytes.len(), "pages": pages, "firstPages": first_pages}))
                 }
-                None => Ok(json!({"base64": super::file::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages})),
+                None => Ok(json!({"base64": super::file::base64_encode(&bytes), "bytes": bytes.len(), "pages": pages, "firstPages": first_pages})),
             }
         }),
     ]
@@ -736,6 +761,43 @@ mod tests {
         // A fresh session reopens the book.
         let mut t = Session::new();
         assert_eq!(t.execute("book.open", &json!({"path": p("book.dcbook")})).unwrap()["documents"], 2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A book's PDF numbers its chapters as the book does, without the chapters being paginated
+    /// first: one that continues starts after the one before it, one with its own start keeps it.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_book_pdf_numbers_continuing_chapters_on_without_writing_them() {
+        let dir = std::env::temp_dir().join(format!("dc-book-pdf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = |n: &str| dir.join(n).to_string_lossy().to_string();
+        let mut s = Session::new();
+        for (name, pages, start) in [("a.designcraft", 3, None), ("b.designcraft", 2, None), ("c.designcraft", 1, Some(1u32))] {
+            s.execute("file.new", &json!({"pages": pages})).unwrap();
+            // A new document starts at 1 of its own; a chapter of a book continues (as InDesign's do).
+            if start.is_none() {
+                s.edit(|d, _| {
+                    d.sections[0].start_number = None;
+                    Ok(())
+                })
+                .unwrap();
+            }
+            s.execute("file.saveAs", &json!({"path": p(name)})).unwrap();
+            s.execute("file.close", &json!({})).unwrap();
+        }
+        s.execute("book.new", &json!({"path": p("book.dcbook")})).unwrap();
+        for n in ["a.designcraft", "b.designcraft", "c.designcraft"] {
+            s.execute("book.add", &json!({"path": p(n)})).unwrap();
+        }
+        let r = s.execute("book.exportPdf", &json!({"path": p("book.pdf")})).unwrap();
+        assert_eq!(r["pages"], 6);
+        assert_eq!(r["firstPages"][0], "1");
+        assert_eq!(r["firstPages"][1], "4", "continues after the first chapter");
+        assert_eq!(r["firstPages"][2], "1", "its own start kept");
+        assert_eq!(super::load(&p("b.designcraft")).unwrap().page_name(0), "1", "the file itself is not renumbered");
+        assert_eq!(designcraft_render::pdf_page_count(&std::fs::read(p("book.pdf")).unwrap()), Some(6));
+        assert!(s.execute("book.exportPdf", &json!({"maxMiB": 0})).is_err());
         std::fs::remove_dir_all(&dir).ok();
     }
 
