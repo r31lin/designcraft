@@ -68,6 +68,8 @@ pub struct TableFrag {
     /// The table rows in the fragment, each with its top and bottom; repeated header and footer
     /// rows are left out.
     pub rows: Vec<(usize, f64, f64)>,
+    /// Repeated header and footer rows in the fragment, each with its top and bottom.
+    pub repeated_rows: Vec<(usize, f64, f64)>,
     pub strokes: Vec<StrokeSeg>,
     /// Index of the fragment's (glyph-less) line in the frame's lines.
     pub line: usize,
@@ -109,6 +111,10 @@ impl TableFrag {
             }
         }
         for r in &mut self.rows {
+            r.1 += dy;
+            r.2 += dy;
+        }
+        for r in &mut self.repeated_rows {
             r.1 += dy;
             r.2 += dy;
         }
@@ -246,9 +252,48 @@ fn letter_depth(l: &crate::Line, g: &crate::PlacedGlyph, style: Option<&crate::R
 /// tolerance is far below half a point.
 const CELL_FIT_EPS: f64 = 0.01;
 
+/// Does a cell's text show something of the page it is set on: a page number (this page's, the
+/// next or the previous), a section marker or a text variable, in the cell, its footnotes and
+/// endnotes, or a table inside it?
+fn shows_its_page(text: &designcraft_doc::Story) -> bool {
+    use designcraft_doc::story::{NEXT_PAGE_NUMBER, PAGE_NUMBER, PREV_PAGE_NUMBER, SECTION_MARKER};
+    fn any(st: &designcraft_doc::Story, depth: usize) -> bool {
+        st.text.contains([PAGE_NUMBER, NEXT_PAGE_NUMBER, PREV_PAGE_NUMBER, SECTION_MARKER])
+            || (depth < 32
+                && (st.tables.values().flat_map(|t| &t.cells).any(|c| any(&c.text, depth + 1))
+                    || st.notes.iter().chain(&st.endnotes).any(|n| any(&n.text, depth + 1))))
+    }
+    any(text, 0) || crate::vars::has_vars(text)
+}
+
+/// Whether frames `a` and `b` show the same page to the text set in them, on the same side of the
+/// spread (see [`compose_cell`]).
+fn same_page(a: &FrameSpec, b: &FrameSpec) -> bool {
+    a.page == b.page
+        && a.parent == b.parent
+        && a.page_name == b.page_name
+        && a.section_marker == b.section_marker
+        && a.left_page == b.left_page
+        && a.right_page == b.right_page
+}
+
 /// Compose a cell story at width `w` (content space, top-left at the origin); `w` runs along
-/// the text's lines, so it is the cell's height for text turned by 90° or 270°.
-fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (left_page, right_page): (bool, bool)) -> CellLayout {
+/// the text's lines, so it is the cell's height for text turned by 90° or 270°. `host` is the frame
+/// the table is set in: the cell takes its page side, and its page numbers, section markers and
+/// text variables show the host's page as the host's own text does (a story composed for a page,
+/// a parent item, still shows the page in `opts`).
+fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, host: &FrameSpec) -> CellLayout {
+    // The host's page reaches the cell's markers and variables through the options, not the
+    // measuring frame: a frame with a page would let a Next Odd or Even Page start move the cell's
+    // text on past its only frame.
+    let paged;
+    let opts = match host.page {
+        Some(page) if opts.page.is_none() => {
+            paged = ComposeOptions { page: Some(page), ..opts.clone() };
+            &paged
+        }
+        _ => opts,
+    };
     let mut spec = FrameSpec {
         id: ItemId(0),
         area: Rect::new(0.0, 0.0, w.max(1.0), 1.0e6),
@@ -256,13 +301,13 @@ fn compose_cell(doc: &Document, cell: &Cell, w: f64, opts: &ComposeOptions, (lef
         vertical: false,
         exclusions: vec![],
         outline: None,
-        page_name: opts.page_name.clone(),
-        section_marker: opts.section_marker.clone(),
-        page: opts.page,
-        parent: false,
+        page_name: host.page_name.clone(),
+        section_marker: host.section_marker.clone(),
+        page: None,
+        parent: host.parent,
         grid: None,
-        left_page,
-        right_page,
+        left_page: host.left_page,
+        right_page: host.right_page,
         page_rect: None,
     };
     let opts = &ComposeOptions { in_cell: true, ..opts.clone() };
@@ -427,10 +472,11 @@ pub(crate) fn place_table(
     let (nr, nc) = (table.nrows(), table.ncols());
     let owners = table.owners();
     let is_owner = |r: usize, c: usize| owners[r * nc + c] == (r, c);
-    let side = (frames[cur.fi].left_page, frames[cur.fi].right_page);
+    let host = &frames[cur.fi];
+    let cell_opts = ComposeOptions { cell: true, ..opts.clone() };
     // Compose the owner cells whose text runs across the columns.
     let mut layouts: Vec<Option<CellLayout>> = (0..nr * nc).map(|_| None).collect();
-    compose_cells(doc, table, &owners, (&colx, None), opts, side, &mut layouts);
+    compose_cells(doc, table, &owners, (&colx, None), &cell_opts, host, &mut layouts);
     // Row heights.
     let need = |r: usize, c: usize| -> f64 {
         let cell = &table.cells[r * nc + c];
@@ -469,7 +515,26 @@ pub(crate) fn place_table(
             }
         }
     }
-    compose_cells(doc, table, &owners, (&colx, Some(&heights)), opts, side, &mut layouts);
+    compose_cells(doc, table, &owners, (&colx, Some(&heights)), &cell_opts, host, &mut layouts);
+    // A fragment set on another page than the host's (the table moved on, or broke across a page)
+    // sets its cells that show their page again, in the frame it is set in, unless the story is
+    // composed for a page. The rows keep the heights measured in the host.
+    let paged: Vec<bool> = (0..nr * nc).map(|i| layouts[i].is_some() && shows_its_page(&table.cells[i].text)).collect();
+    let any_paged = opts.page.is_none() && paged.contains(&true);
+    let relaid_for = |cur: &Cursor, rows: &[(usize, f64, bool)]| -> HashMap<usize, CellLayout> {
+        let frame = &frames[cur.fi];
+        if !any_paged || same_page(host, frame) {
+            return HashMap::new();
+        }
+        let mut out = HashMap::new();
+        for &(r, _, _) in rows {
+            for c in (0..nc).filter(|&c| paged[r * nc + c]) {
+                let cell = &table.cells[r * nc + c];
+                out.entry(r * nc + c).or_insert_with(|| compose_cell(doc, cell, cell_text_width(table, cell, (r, c), &colx, &heights), &cell_opts, frame));
+            }
+        }
+        out
+    };
     // Row groups that must stay together: end (exclusive) of the group starting at each row.
     let mut group_end: Vec<usize> = (0..nr).map(|r| r + 1).collect();
     {
@@ -582,7 +647,25 @@ pub(crate) fn place_table(
             if o.repeat_footer {
                 place_rows(body_end..nr, &mut y, true, &mut frag_rows);
             }
-            emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, false, &layouts, &owners, cur, col, out);
+            let relaid = relaid_for(cur, &frag_rows);
+            emit(
+                table,
+                anchor,
+                pi,
+                &frag_rows,
+                &heights,
+                &colx,
+                col.x0 + x_off,
+                top,
+                y,
+                first_frag,
+                false,
+                (&layouts, &relaid),
+                &owners,
+                cur,
+                col,
+                out,
+            );
             first_frag = false;
         }
         let was_first = first_frag;
@@ -619,7 +702,8 @@ pub(crate) fn place_table(
         }
     }
     place_rows(body_end..nr, &mut y, false, &mut frag_rows);
-    emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, &layouts, &owners, cur, col, out);
+    let relaid = relaid_for(cur, &frag_rows);
+    emit(table, anchor, pi, &frag_rows, &heights, &colx, col.x0 + x_off, top, y, first_frag, true, (&layouts, &relaid), &owners, cur, col, out);
     cur.last_baseline = Some(y + half_bottom);
     cur.last_descent = 0.0;
     // As in InDesign, a negative space after pulls a text line that follows up towards the table
@@ -656,7 +740,7 @@ fn compose_cells(
     owners: &[(usize, usize)],
     (colx, heights): (&[f64], Option<&[f64]>),
     opts: &ComposeOptions,
-    side: (bool, bool),
+    host: &FrameSpec,
     layouts: &mut [Option<CellLayout>],
 ) {
     let (nr, nc) = (table.nrows(), table.ncols());
@@ -671,8 +755,19 @@ fn compose_cells(
                 Some(h) => h[r..(r + cell.row_span.max(1) as usize).min(nr)].iter().sum::<f64>() - cell.insets[0] - cell.insets[2],
                 None => colx[(c + cell.col_span.max(1) as usize).min(nc)] - colx[c] - cell.insets[1] - cell.insets[3],
             };
-            layouts[r * nc + c] = Some(compose_cell(doc, cell, w, opts, side));
+            layouts[r * nc + c] = Some(compose_cell(doc, cell, w, opts, host));
         }
+    }
+}
+
+/// The width a cell's text is composed at: across its columns, or along its rows (sized `heights`)
+/// for text turned by 90° or 270°.
+fn cell_text_width(table: &Table, cell: &Cell, (r, c): (usize, usize), colx: &[f64], heights: &[f64]) -> f64 {
+    let (nr, nc) = (table.nrows(), table.ncols());
+    if quarter_turns(cell.rotation) % 2 == 1 {
+        heights[r..(r + cell.row_span.max(1) as usize).min(nr)].iter().sum::<f64>() - cell.insets[0] - cell.insets[2]
+    } else {
+        colx[(c + cell.col_span.max(1) as usize).min(nc)] - colx[c] - cell.insets[1] - cell.insets[3]
     }
 }
 
@@ -789,6 +884,8 @@ fn clip_overset(lay: &CellLayout, clip_height: f64) -> Arc<ComposedStory> {
 }
 
 /// Build one fragment from its rows and push it (with its glyph-less line) to the current frame.
+/// `layouts` are the cells as composed in the table's host, and those set again for this
+/// fragment's page (by cell index).
 #[allow(clippy::too_many_arguments)]
 fn emit(
     table: &Table,
@@ -802,7 +899,7 @@ fn emit(
     bottom: f64,
     first: bool,
     last: bool,
-    layouts: &[Option<CellLayout>],
+    (layouts, relaid): (&[Option<CellLayout>], &HashMap<usize, CellLayout>),
     owners: &[(usize, usize)],
     cur: &Cursor,
     col: Rect,
@@ -849,7 +946,7 @@ fn emit(
             } else {
                 None
             };
-            let Some(lay) = layouts.get(r * nc + c).and_then(Option::as_ref) else { continue };
+            let Some(lay) = relaid.get(&(r * nc + c)).or_else(|| layouts.get(r * nc + c).and_then(Option::as_ref)) else { continue };
             let clip = Rect::new(rect.x0 + cell.insets[1], rect.y0 + cell.insets[0], rect.x1 - cell.insets[3], rect.y1 - cell.insets[2]);
             // Vertical justification works across the text's lines, sideways for turned text.
             let turns = quarter_turns(cell.rotation);
@@ -927,6 +1024,7 @@ fn emit(
         room: col.x1 - right,
         cells,
         rows: rows.iter().filter(|r| !r.2).map(|&(r, y, _)| (r, y, y + heights[r])).collect(),
+        repeated_rows: rows.iter().filter(|r| r.2).map(|&(r, y, _)| (r, y, y + heights[r])).collect(),
         strokes,
         line,
         first,
@@ -1241,6 +1339,132 @@ pub fn hit_border(cs: &ComposedStory, fi: usize, tables: &std::collections::BTre
     best.map(|(_, h)| h)
 }
 
+/// What a click on a table's outer edge selects, found by [`hit_table_edge`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableEdge {
+    /// The table's top edge above logical column `0..ncols`.
+    Column(usize),
+    /// The table's start edge beside logical row `0..nrows` (left in LTR, right in RTL).
+    Row(usize),
+    /// The table's top-start corner (top-left in LTR, top-right in RTL): selects the whole table.
+    Table,
+}
+
+/// A table's selection edge under the pointer, found by [`hit_table_edge`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableEdgeHit {
+    pub table: u64,
+    pub edge: TableEdge,
+    /// `true` in a right-to-left table (start edge is physical right).
+    pub rtl: bool,
+    /// Fragment bounds in frame inner space.
+    pub rect: Rect,
+}
+
+/// Logical column index (`0..ncols`) at frame-inner `x` across a table fragment's `rect`.
+/// When `clamp` is true, positions outside `rect` clamp to the first or last logical column.
+pub fn table_column_at_x(table: &Table, rect: Rect, x: f64, clamp: bool) -> Option<usize> {
+    let nc = table.ncols();
+    if nc == 0 || !x.is_finite() || !rect.x0.is_finite() || !rect.x1.is_finite() {
+        return None;
+    }
+    let rtl = table.options.direction == designcraft_doc::TextDirection::RightToLeft;
+    let from_start = if rtl { rect.x1 - x } else { x - rect.x0 };
+    if !clamp && (from_start < 0.0 || from_start > rect.width()) {
+        return None;
+    }
+    let mut acc = 0.0;
+    for (i, col) in table.columns.iter().enumerate() {
+        acc += col.width;
+        if from_start < acc {
+            return Some(i);
+        }
+    }
+    Some(nc - 1)
+}
+
+/// Logical row index (`0..nrows`) at frame-inner `y` within `frag` (including repeated header and
+/// footer rows). When `clamp` is true, positions outside `frag.rect` clamp to its top or bottom row.
+pub fn table_row_at_y(frag: &TableFrag, y: f64, clamp: bool) -> Option<usize> {
+    if !y.is_finite() || !frag.rect.y0.is_finite() || !frag.rect.y1.is_finite() || frag.rect.y0 > frag.rect.y1 {
+        return None;
+    }
+    if !clamp && (y < frag.rect.y0 || y > frag.rect.y1) {
+        return None;
+    }
+    let y = y.clamp(frag.rect.y0, frag.rect.y1);
+    let bands = || frag.rows.iter().chain(&frag.repeated_rows);
+    if let Some(&(r, _, _)) = bands().find(|&&(_, top, bottom)| y >= top && y < bottom) {
+        return Some(r);
+    }
+    bands().filter(|&&(_, top, bottom)| y >= top && y <= bottom).max_by(|a, b| a.2.total_cmp(&b.2)).map(|&(r, _, _)| r)
+}
+
+/// The table selection edge (top edge for a column, start edge for a row, top-start corner for the
+/// table) within `tol` of `p` (frame inner space) in frame `fi`, nearest first.
+pub fn hit_table_edge(
+    cs: &ComposedStory,
+    fi: usize,
+    tables: &std::collections::BTreeMap<u64, Arc<Table>>,
+    p: Point,
+    tol: f64,
+) -> Option<TableEdgeHit> {
+    if !(tol.is_finite() && tol > 0.0 && p.x.is_finite() && p.y.is_finite()) {
+        return None;
+    }
+    let ft = cs.frames.get(fi)?;
+    let mut best: Option<(f64, TableEdgeHit)> = None;
+    let mut offer = |d: f64, hit: TableEdgeHit| {
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, hit));
+        }
+    };
+    for (ti, t) in ft.tables.iter().enumerate() {
+        if !t.rect.inflate(tol, tol).contains(p) || t.rect.width() <= 0.0 || t.rect.height() <= 0.0 {
+            continue;
+        }
+        let in_t = t.rect.contains(p);
+        if ft.tables.iter().enumerate().any(|(oi, o)| oi != ti && o.rect.contains(p) && (!in_t || oi > ti)) {
+            continue;
+        }
+        let Some(table) = tables.get(&t.table) else { continue };
+        if table.nrows() == 0 || table.ncols() == 0 {
+            continue;
+        }
+        let rtl = table.options.direction == designcraft_doc::TextDirection::RightToLeft;
+        let top_row_h = t
+            .rows
+            .iter()
+            .chain(&t.repeated_rows)
+            .find(|(_, top, _)| (*top - t.rect.y0).abs() <= 0.01)
+            .map(|(_, top, bottom)| bottom - top)
+            .unwrap_or_else(|| t.rect.height());
+        let start_col_w = table.columns.first().map_or(0.0, |c| c.width);
+        let inner_y = (tol * 0.75).min((top_row_h * 0.25).max(0.0));
+        let inner_x = (tol * 0.75).min((start_col_w * 0.25).max(0.0));
+        let on_top = p.y >= t.rect.y0 - tol && p.y <= t.rect.y0 + inner_y;
+        let start_x = if rtl { t.rect.x1 } else { t.rect.x0 };
+        let on_start = if rtl { p.x >= start_x - inner_x && p.x <= start_x + tol } else { p.x >= start_x - tol && p.x <= start_x + inner_x };
+        match (on_top, on_start) {
+            (true, true) => {
+                offer((p.x - start_x).hypot(p.y - t.rect.y0), TableEdgeHit { table: t.table, edge: TableEdge::Table, rtl, rect: t.rect });
+            }
+            (true, false) => {
+                if let Some(col) = table_column_at_x(table, t.rect, p.x, false) {
+                    offer((p.y - t.rect.y0).abs(), TableEdgeHit { table: t.table, edge: TableEdge::Column(col), rtl, rect: t.rect });
+                }
+            }
+            (false, true) => {
+                if let Some(row) = table_row_at_y(t, p.y, false) {
+                    offer((p.x - start_x).abs(), TableEdgeHit { table: t.table, edge: TableEdge::Row(row), rtl, rect: t.rect });
+                }
+            }
+            (false, false) => {}
+        }
+    }
+    best.map(|(_, h)| h)
+}
+
 /// Frame index and placed cell for a cell address (the first, non-repeated occurrence).
 pub fn find_cell(cs: &ComposedStory, table: u64, row: usize, col: usize) -> Option<(usize, &TableFrag, &PlacedCell)> {
     let mut found = None;
@@ -1284,7 +1508,11 @@ mod height_tests {
     }
 
     fn measure(cell: &Cell, width: f64) -> CellLayout {
-        compose_cell(&Document::new(&NewDocument::default()), cell, width, &ComposeOptions::default(), (false, false))
+        let mut doc = Document::new(&NewDocument::default());
+        let layer = doc.default_layer();
+        let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "", ParaFormat::default()).unwrap();
+        let host = crate::frame_specs(&doc, sid).remove(0);
+        compose_cell(&doc, cell, width, &ComposeOptions::default(), &host)
     }
 
     fn compose_table(table: Table, height: f64) -> ComposedStory {
@@ -1593,7 +1821,10 @@ mod height_tests {
         doc.footnote_options.space_before = 6.0;
         let mut cell = text_cell("Reference.", 0.0);
         cell.text.insert_note(10, "A note that needs room.", ParaFormat::default());
-        let layout = compose_cell(&doc, &cell, 92.0, &ComposeOptions::default(), (false, false));
+        let layer = doc.default_layer();
+        let (_, sid) = doc.add_text_frame(SpreadRef::Doc(0), Rect::new(0.0, 0.0, 200.0, 200.0), layer, "", ParaFormat::default()).unwrap();
+        let host = crate::frame_specs(&doc, sid).remove(0);
+        let layout = compose_cell(&doc, &cell, 92.0, &ComposeOptions::default(), &host);
         let ft = &layout.text.frames[0];
         assert!(!ft.notes.is_empty() && ft.decos.iter().any(|d| d.paras.is_none()), "the cell has a note and its separator");
         let line = &ft.lines[0];
