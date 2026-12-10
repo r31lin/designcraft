@@ -90,7 +90,8 @@ pub(crate) struct Exporter<'a> {
     #[cfg(test)]
     image_conversions: usize,
     /// Placed PDFs (embedded as vector pages) and their page counts.
-    pdfs: HashMap<(AssetId, Vec<craft_pdf::syntax::object::ObjectIdentifier>), Option<(krilla::pdf::PdfDocument, usize)>>,
+    /// Placed PDFs by asset, hidden layers and the size step their images were shrunk for.
+    pdfs: HashMap<(AssetId, Vec<craft_pdf::syntax::object::ObjectIdentifier>, Option<i32>), Option<(krilla::pdf::PdfDocument, usize)>>,
     variants: HashMap<(AssetId, Option<Vec<String>>), crate::optional_content::Variant>,
     has_optional_content: bool,
     #[cfg(test)]

@@ -1,7 +1,7 @@
 use super::common::{device, tf, to_path};
 use super::images::{
-    CMYK_FALLBACK_WARNING, ConvertedImage, OrientedImage, RasterMode, cmyk_tiff, downsampled_size, embedded_icc, jpeg, lossless, recompress, resampled,
-    upright_placement,
+    CMYK_FALLBACK_WARNING, ConvertedImage, OrientedImage, RasterMode, cmyk_tiff, downsampled_size, embedded_icc, jpeg, lossless, recompress,
+    resampled, upright_placement,
 };
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
@@ -229,7 +229,7 @@ impl Exporter<'_> {
     }
 
     pub(super) fn graphic_unclipped(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>, to_page: Affine) {
-        if self.graphic_media_placeholder(s, g) || self.graphic_placed_pdf(s, g, hidden) || self.graphic_placed_svg(s, g) {
+        if self.graphic_media_placeholder(s, g) || self.graphic_placed_pdf(s, g, hidden, to_page) || self.graphic_placed_svg(s, g) {
             return;
         }
         if self.colorized(s, g, to_page) {
@@ -271,7 +271,7 @@ impl Exporter<'_> {
     }
 
     /// A placed PDF goes in as vectors (the page as a form XObject). `false` when `g` is not one.
-    fn graphic_placed_pdf(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) -> bool {
+    fn graphic_placed_pdf(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>, to_page: Affine) -> bool {
         let doc = self.doc;
         let Some(asset) = doc.assets.get(&g.asset) else { return false };
         let Some((bytes, _, proxied)) = self.asset_output(g.asset) else { return false };
@@ -320,11 +320,29 @@ impl Exporter<'_> {
         if let Some(warning) = variant.warning {
             self.warn(format!("{}: {warning}", asset.name));
         }
-        let key = (g.asset, variant.hidden);
+        // Downsampling or compressing: the images inside the placed file too, for the longest side
+        // its page is drawn at on the page (in steps of a quarter octave, rounded up, so one file
+        // placed at nearly the same size is shrunk once).
+        let shrink = (self.opts.downsample_ppi.is_some() || self.opts.compress_images).then(|| {
+            let [a, b, c, d, _, _] = (to_page * g.xf).as_coeffs();
+            let longest = (page_w.abs() * a.hypot(b)).max(page_h.abs() * c.hypot(d)).max(1e-3);
+            (longest.log2() * 4.0).ceil() as i32
+        });
+        let key = (g.asset, variant.hidden, shrink);
         let placed = match self.pdfs.get(&key) {
             Some(p) => p.clone(),
             None => {
-                let p = self.placed_pdf(asset, variant.data);
+                let data = match shrink {
+                    Some(step) => crate::placed_images::shrink(
+                        &variant.data,
+                        2f64.powf(f64::from(step) / 4.0),
+                        self.opts.downsample_ppi,
+                        self.opts.compress_images,
+                    )
+                    .unwrap_or(variant.data),
+                    None => variant.data,
+                };
+                let p = self.placed_pdf(asset, data);
                 self.pdfs.insert(key, p.clone());
                 p
             }

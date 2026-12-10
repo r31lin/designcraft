@@ -47,6 +47,7 @@ mod text;
 mod default_cmyk;
 mod forms;
 mod optional_content;
+mod placed_images;
 mod pdfx;
 mod pdfx1a;
 mod svg_options;
