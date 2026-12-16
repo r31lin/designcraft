@@ -6,30 +6,19 @@ pub(crate) const MAX_SHRINK: u8 = 3;
 /// The largest decoded image, in bytes (the `image` crate's default allocation limit).
 const MAX_BYTES: usize = 512 << 20;
 
-/// Whether a JPEG's header gives it four channels (CMYK or YCCK): the component count of its
-/// first frame header (any SOF marker), read without decoding.
-pub(crate) fn is_cmyk(bytes: &[u8]) -> bool {
-    if !bytes.starts_with(&[0xFF, 0xD8]) {
-        return false;
-    }
-    let mut i = 2usize;
-    while let Some(&[0xFF, marker, hi, lo]) = bytes.get(i..i.saturating_add(4)).and_then(|s| <&[u8; 4]>::try_from(s).ok()) {
-        if marker == 0xDA || marker == 0xD9 {
-            return false;
-        }
-        // SOF0 to SOF15 but DHT (C4), JPG (C8) and DAC (CC): length, precision, height, width, then the count.
-        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-            return bytes.get(i.saturating_add(9)) == Some(&4);
-        }
-        i = i.saturating_add(2).saturating_add(usize::from(u16::from_be_bytes([hi, lo])));
-    }
-    false
-}
-
 fn limits() -> craft_jpeg::Limits {
     let mut limits = craft_jpeg::Limits::default();
     limits.max_alloc = MAX_BYTES as u64;
     limits
+}
+
+/// Whether a JPEG holds four channels (CMYK or YCCK), read from its header.
+pub(crate) fn is_cmyk(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xFF, 0xD8])
+        && craft_image_codecs::inspect_raster(bytes)
+            .ok()
+            .flatten()
+            .is_some_and(|info| matches!(info.color_type, craft_image_codecs::RasterColorType::Cmyk))
 }
 
 /// Output size of a JPEG reduction without decoding pixels. `None` when the reduced decoder

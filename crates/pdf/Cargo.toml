@@ -28,8 +28,6 @@ chrono = { workspace = true }
 flate2 = "1"
 
 [dev-dependencies]
-# Our downsampling tests read the written image streams.
-hayro-syntax = "0.7.2"
 image = { workspace = true, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
 hayro-interpret = { version = "0.7.0", default-features = false, features = ["embed-fonts"] }
 hayro-cmap = "0.1"

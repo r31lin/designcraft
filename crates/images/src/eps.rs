@@ -129,9 +129,9 @@ fn palette_preview_png(tiff: &[u8]) -> Option<Vec<u8>> {
     }
     let pixels = data.get(..width as usize * height as usize * 2)?;
     let mut img = image::RgbaImage::new(width, height);
-    for (p, px) in img.pixels_mut().zip(pixels.chunks_exact(2)) {
-        let i = usize::from(px[0]);
-        *p = image::Rgba([(map[i] >> 8) as u8, (map[256 + i] >> 8) as u8, (map[512 + i] >> 8) as u8, px[1]]);
+    for (p, &[index, alpha]) in img.pixels_mut().zip(pixels.as_chunks::<2>().0) {
+        let i = usize::from(index);
+        *p = image::Rgba([(map[i] >> 8) as u8, (map[256 + i] >> 8) as u8, (map[512 + i] >> 8) as u8, alpha]);
     }
     encode_png(img)
 }

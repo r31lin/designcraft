@@ -316,7 +316,7 @@ impl Exporter<'_> {
             if !ft.tables.is_empty() {
                 // Without the frame's page transform (a nested cell, a note) graphics in cells
                 // count as unscaled.
-                me.tables(s, ft, objects.map_or(Affine::IDENTITY, |(xf, ..)| xf));
+                me.tables(s, ft);
             }
         });
         // Anchored objects under the text (as InDesign draws them): a picture whose frame reaches
@@ -364,14 +364,13 @@ impl Exporter<'_> {
     }
 
     /// One table cell's graphic, or its text composed in the cell's own area.
-    /// `frame` maps the frame's text space to the page.
-    fn table_cell(&mut self, s: &mut Surface, c: &designcraft_compose::PlacedCell, frame: Affine) {
+    fn table_cell(&mut self, s: &mut Surface, c: &designcraft_compose::PlacedCell) {
         if let Some(g) = &c.graphic {
             if let Some(clip) = to_path(&c.clip.to_path(0.1)) {
                 s.push_clip_path(&clip, &krilla::paint::FillRule::NonZero);
                 let cell = Affine::translate((c.clip.x0, c.clip.y0));
                 s.push_transform(&tf(cell));
-                self.graphic(s, g, None, frame * cell);
+                self.graphic(s, g, None);
                 s.pop();
                 s.pop();
             }
@@ -385,7 +384,7 @@ impl Exporter<'_> {
     }
 
     /// Table fragments: cell fills, cell text (real text), edges and the border.
-    fn tables(&mut self, s: &mut Surface, ft: &FrameText, frame: Affine) {
+    fn tables(&mut self, s: &mut Surface, ft: &FrameText) {
         for t in &ft.tables {
             for c in &t.cells {
                 if let Some((sw, tint)) = &c.fill {
@@ -404,7 +403,7 @@ impl Exporter<'_> {
                 if !c.diagonals_in_front {
                     self.cell_diagonals(s, c);
                 }
-                self.table_cell(s, c, frame);
+                self.table_cell(s, c);
                 if c.diagonals_in_front {
                     self.cell_diagonals(s, c);
                 }

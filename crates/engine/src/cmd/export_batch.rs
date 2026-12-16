@@ -70,8 +70,7 @@ pub struct ExportVersion {
     pub spreads: bool,
     /// PDF: downsample and compress images.
     pub compress_images: bool,
-    /// PNG / JPEG: pixels per inch. PDF with `compress_images`: the resolution images are
-    /// downsampled to.
+    /// PNG / JPEG: pixels per inch.
     pub ppi: f64,
     /// JPEG: quality, 1–100.
     pub quality: u8,
@@ -369,7 +368,6 @@ fn pdf_params(v: &ExportVersion, pages: &[usize], title: &str) -> Value {
         "standard": v.standard,
         "spreads": v.spreads,
         "compressImages": v.compress_images,
-        "ppi": v.compress_images.then_some(v.ppi),
         "tagged": true,
         "title": title,
     })
@@ -380,7 +378,10 @@ fn render(s: &Session, v: &ExportVersion, f: &Planned) -> Result<(Vec<u8>, Vec<S
     let d = &s.doc()?.doc;
     match v.format {
         ExportFormat::Pdf => {
-            let r = super::export::pdf_report(d, &s.cache, &pdf_params(v, &f.pages, &d.title))?;
+            let mut r = super::export::pdf_report(d, &s.cache, &pdf_params(v, &f.pages, &d.title))?;
+            // Text the pages have no room for is not in the file: report it as `file.exportPdf` does (#3939).
+            let warn_pages = if v.spreads { super::export::with_their_spreads(d, &f.pages) } else { f.pages.clone() };
+            r.warnings.extend(super::preflight::overset_warnings(s, Some(&warn_pages)));
             Ok((r.bytes, r.warnings))
         }
         ExportFormat::Png | ExportFormat::Jpeg => {
@@ -493,21 +494,6 @@ mod tests {
         let t = version_templates();
         let v: Vec<_> = versions.iter().map(|n| t.iter().find(|x| x.name == *n).unwrap().clone()).collect();
         json!({"versions": v})
-    }
-
-    /// A PDF version that compresses images downsamples them to its `ppi`; a print version keeps
-    /// every pixel whatever its `ppi`.
-    #[test]
-    fn screen_pdf_versions_downsample_to_their_ppi() {
-        let t = version_templates();
-        let screen = t.iter().find(|v| v.name == "PDF Screen").unwrap();
-        let print = t.iter().find(|v| v.name == "PDF Bleed (no marks)").unwrap();
-        assert_eq!(pdf_params(screen, &[0], "Mag")["ppi"], json!(150.0));
-        assert_eq!(pdf_params(&ExportVersion { ppi: 96.0, ..screen.clone() }, &[0], "Mag")["ppi"], json!(96.0));
-        assert_eq!(pdf_params(print, &[0], "Mag")["ppi"], Value::Null);
-        let opts = crate::cmd::export::options(&pdf_params(screen, &[0], "Mag"), 1).unwrap();
-        assert_eq!((opts.compress_images, opts.downsample_ppi), (true, Some(150.0)));
-        assert_eq!(crate::cmd::export::options(&pdf_params(print, &[0], "Mag"), 1).unwrap().downsample_ppi, None);
     }
 
     fn paths(r: &Value) -> Vec<String> {
@@ -637,5 +623,80 @@ mod tests {
         assert!(s.execute("file.deleteExportPreset", &json!({"name": "Print + Screen"})).is_err());
         s.execute("file.deleteExportPreset", &json!({"name": "Client"})).unwrap();
         assert!(s.execute(ID, &json!({"preset": "Client", "dryRun": true})).is_err());
+    }
+
+    /// Each batch PDF reports the overset text on its own pages, prefixed with its path and
+    /// matching `file.exportPdf`; layouts without overset and image versions stay quiet (#3939).
+    #[test]
+    fn pdf_versions_warn_about_overset_text_on_their_own_pages() {
+        let mut s = Session::new();
+        s.execute("file.new", &json!({"pages": 2, "facingPages": false, "width": 300, "height": 200, "margins": 0, "title": "Mag"})).unwrap();
+        s.execute("layout.createAlternate", &json!({"name": "Tablet H", "width": 400, "height": 300, "fromName": "Print"})).unwrap();
+        let text = "First line is visible.\nSecond paragraph does not fit: this sentence carries the legal notice and must not vanish from the PDF without a warning.";
+        s.execute("frame.create", &json!({"rect": [20, 20, 280, 60], "content": "text", "text": text})).unwrap();
+
+        let pdf_warnings = s.execute("file.exportPdf", &json!({"pages": [1, 2]})).unwrap()["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        assert_eq!(pdf_warnings.len(), 1, "{pdf_warnings:?}");
+        let expected = &pdf_warnings[0];
+
+        // Print PDF reports page 1's overset; Tablet H PDF and PNG/JPEG versions report nothing.
+        let r = s
+            .execute(
+                ID,
+                &json!({"job": {"versions": [
+                    {"name": "PDF", "format": "pdf"},
+                    {"name": "PNG", "format": "png"},
+                    {"name": "JPEG", "format": "jpeg"},
+                ]}}),
+            )
+            .unwrap();
+        assert_eq!(r["warnings"], json!([format!("PDF/Mag - Print.pdf: {expected}")]));
+
+        // Exporting only the clean layout reports no warnings.
+        let clean = s.execute(ID, &json!({"job": {"layouts": ["Tablet H"], "versions": [{"name": "PDF", "format": "pdf"}]}})).unwrap();
+        assert_eq!(clean["warnings"], json!([]));
+
+        // Combining layouts reports the overset on the combined PDF's path.
+        let combined = s.execute(ID, &json!({"job": {"combine": true, "versions": [{"name": "PDF", "format": "pdf"}]}})).unwrap();
+        assert_eq!(combined["warnings"], json!([format!("PDF/Mag - All Layouts.pdf: {expected}")]));
+
+        // A spread PDF widens its pages to the whole spread it exports, matching `file.exportPdf`.
+        let mut facing = Session::new();
+        facing.execute("file.new", &json!({"pages": 4, "facingPages": true, "width": 200, "height": 200, "margins": 0, "title": "Book"})).unwrap();
+        // Start a second layout on page 3 (index 2), which shares spread 1 with page 2.
+        std::sync::Arc::make_mut(&mut facing.doc_mut().unwrap().doc).sections.push(designcraft_doc::Section {
+            start: 2,
+            start_number: None,
+            style: Default::default(),
+            prefix: String::new(),
+            include_prefix: false,
+            marker: String::new(),
+            layout: Some("Back".into()),
+        });
+        let (si, b) = {
+            let d = &facing.active().unwrap().doc;
+            let (si, pi) = d.page_loc(2).unwrap();
+            (si, d.spreads[si].pages[pi].bounds())
+        };
+        facing
+            .execute(
+                "frame.create",
+                &json!({"spread": si, "rect": [b.x0 + 20.0, b.y0 + 20.0, b.x0 + 180.0, b.y0 + 60.0], "content": "text", "text": text}),
+            )
+            .unwrap();
+        let spread_pdf_warning =
+            facing.execute("file.exportPdf", &json!({"pages": [1, 2], "spreads": true})).unwrap()["warnings"][0].as_str().unwrap().to_owned();
+        let by_page =
+            facing.execute(ID, &json!({"job": {"layouts": ["Layout 1"], "versions": [{"name": "PDF", "format": "pdf", "spreads": false}]}})).unwrap();
+        assert_eq!(by_page["warnings"], json!([]));
+        let by_spread =
+            facing.execute(ID, &json!({"job": {"layouts": ["Layout 1"], "versions": [{"name": "PDF", "format": "pdf", "spreads": true}]}})).unwrap();
+        assert_eq!(by_spread["warnings"], json!([format!("PDF/Book - Layout 1.pdf: {spread_pdf_warning}")]));
     }
 }

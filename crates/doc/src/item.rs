@@ -122,10 +122,6 @@ pub struct Item {
     /// XML tag (Tags panel); its content is the element's content in XML export/import.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub xml_tag: String,
-    /// A frame meant for a graphic (InDesign's `ContentType="GraphicType"`, the Rectangle Frame
-    /// tool), as opposed to a plain shape: an empty one is a placeholder for an image.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub graphic_frame: bool,
     /// Groups: Isolate Blending (blend modes only within the group) and Knockout Group (the
     /// group's objects don't show through each other).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -135,6 +131,12 @@ pub struct Item {
     /// Flex Layout: this frame lays out the objects nested in it (see [`crate::flex`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flex: Option<crate::flex::FlexLayout>,
+    /// The file gave this frame the content type Graphic (IDML `ContentType="GraphicType"`), whatever
+    /// its object style: while it holds nothing it is a placeholder, picked by its whole area. Content ›
+    /// Unassigned clears it.
+    /// Read as `graphic_frame` too, as documents saved by DesignCraft builds of `local/all` name it.
+    #[serde(default, alias = "graphic_frame", skip_serializing_if = "is_false")]
+    pub graphic_type: bool,
 }
 
 fn identity() -> Affine {
@@ -177,7 +179,6 @@ impl Item {
             label: String::new(),
             alt_text: String::new(),
             xml_tag: String::new(),
-            graphic_frame: false,
             button: None,
             pdf_hidden_layers: Vec::new(),
             pdf_layer_override: false,
@@ -191,6 +192,7 @@ impl Item {
             isolate: false,
             knockout: false,
             flex: None,
+            graphic_type: false,
         }
     }
 
@@ -287,6 +289,12 @@ impl Item {
         self.shape != Shape::Group && matches!(&self.content, Content::Group { items } if !items.is_empty())
     }
 
+    /// An empty graphic frame: a placeholder for a graphic, drawn with an X across it and picked
+    /// by its whole area.
+    pub fn is_empty_graphic_frame(&self) -> bool {
+        self.object_style == crate::styles::BASIC_GRAPHICS_FRAME && matches!(self.content, Content::Unassigned)
+    }
+
     /// A frame a placed or dropped graphic fills: an empty one, one holding a graphic, or one
     /// holding one graphic pasted into it (as a document from InDesign keeps a frame's image). One
     /// holding several isn't: a single graphic would replace them all.
@@ -321,7 +329,7 @@ impl Item {
     /// Bounds of the outline under `outer` (then this item's own transform). A group's are its
     /// children's outlines transformed by the full transform, which a rotated group's box of its
     /// children's boxes would overstate.
-    fn bounds_under(&self, outer: Affine) -> Option<Rect> {
+    pub fn bounds_under(&self, outer: Affine) -> Option<Rect> {
         let xf = outer * self.xf;
         if !self.is_group() {
             return self.path.transformed(xf).bounds();

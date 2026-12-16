@@ -372,7 +372,7 @@ fn graphic_frames_are_told_from_plain_shapes() {
         let mut v: Vec<(bool, f64)> = Vec::new();
         for it in &d.spreads[0].items {
             if matches!(it.content, designcraft_doc::Content::Unassigned) && it.shape == designcraft_doc::Shape::Rectangle {
-                v.push((it.graphic_frame, it.bounds().x0.round()));
+                v.push((it.graphic_type, it.bounds().x0.round()));
             }
         }
         v.sort_by(|a, b| a.1.total_cmp(&b.1));

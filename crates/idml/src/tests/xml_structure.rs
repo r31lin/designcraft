@@ -238,6 +238,7 @@ fn a_hyperlink_over_text_of_different_elements_keeps_them_apart() {
         name: "Link".into(),
         source: designcraft_doc::HyperlinkSource::Text { story: sid, start: 0, end: 15 },
         dest: designcraft_doc::HyperlinkDest::Url("https://example.com".into()),
+        visible: false,
     });
     let bytes = export_idml(&d);
     assert!(zip_text(&bytes, "Stories/").contains("HyperlinkTextSource"), "the link is written");

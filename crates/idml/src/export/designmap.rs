@@ -201,7 +201,7 @@ impl<'a> Ex<'a> {
                 So::CellText { .. } => vec![],
             };
             for src in sources {
-                root.push(crate::xml::from_craft(craft_idml::model::hyperlink_el(&self.fresh(), &h.name, &src, &dest, true, h.id)));
+                root.push(crate::xml::from_craft(craft_idml::model::hyperlink_el(&self.fresh(), &h.name, &src, &dest, h.visible, h.id)));
             }
         }
         for (src, target, external) in self.xref_sources.clone() {

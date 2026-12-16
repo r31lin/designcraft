@@ -137,7 +137,7 @@ fn frame_kind(it: &Item) -> Option<&'static str> {
     match &it.content {
         Content::Text(_) => Some("text"),
         Content::Graphic(_) => Some("image"),
-        Content::Unassigned if it.graphic_frame => Some("image"),
+        Content::Unassigned if it.graphic_type => Some("image"),
         _ => None,
     }
 }
@@ -1883,7 +1883,7 @@ mod tests {
         assert!(!tagged.contains(&aside));
         // Made unassigned again, it's a plain shape.
         s.execute("object.content", &json!({"type": "unassigned", "ids": [converted]})).unwrap();
-        assert!(!s.doc().unwrap().doc.item(designcraft_doc::ItemId(converted.as_u64().unwrap())).unwrap().graphic_frame);
+        assert!(!s.doc().unwrap().doc.item(designcraft_doc::ItemId(converted.as_u64().unwrap())).unwrap().graphic_type);
     }
 
     /// A Layers name another frame already has, as a tag or as a name, isn't given again: that
