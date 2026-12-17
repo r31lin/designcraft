@@ -35,6 +35,7 @@ mod images;
 mod metadata;
 mod paint;
 mod pipeline;
+mod placed_images;
 mod walk;
 
 pub use booklet::{BookletKind, BookletOptions, booklet_pairs, export_booklet, merge_pdfs};

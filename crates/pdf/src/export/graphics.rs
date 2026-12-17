@@ -326,6 +326,30 @@ impl Exporter<'_> {
         true
     }
 
+    /// The placed PDF `data` of `asset` with its images shrunk by Compression (see
+    /// [`super::placed_images`]), drawn with its page's longest side `longest` points at most;
+    /// `None` when Compression leaves them as they are. The file is only read when a class
+    /// downsamples this asset or writes JPEG.
+    fn placed_pdf_shrunk(&self, asset: AssetId, data: &Arc<Vec<u8>>, longest: Option<f64>) -> Option<Arc<Vec<u8>>> {
+        let s = &self.opts.compression;
+        let legacy = self.opts.compress_images;
+        let jpeg = [&s.color, &s.gray].into_iter().any(|c| super::images::class_quality(c, legacy, false).is_some());
+        if !jpeg && !self.placed_widths.contains_key(&asset) {
+            return None;
+        }
+        let settings = super::placed_images::averaged(s);
+        let compression = Compression {
+            settings: &settings,
+            legacy_jpeg: legacy,
+            placed: None,
+            to_cmyk: None,
+            rgb_only: self.rgb_only,
+            unconverted: Default::default(),
+            downsample_skipped: Default::default(),
+        };
+        super::placed_images::shrink(data, longest, &compression)
+    }
+
     /// A placed PDF goes in as vectors (the page as a form XObject). `false` when `g` is not one.
     fn graphic_placed_pdf(&mut self, s: &mut Surface, g: &designcraft_doc::Graphic, hidden: Option<&[String]>) -> bool {
         let doc = self.doc;
@@ -381,7 +405,11 @@ impl Exporter<'_> {
         let placed = match self.pdfs.get(&key) {
             Some(p) => p.clone(),
             None => {
-                let p = self.placed_pdf(asset, variant.data);
+                // Compression applies to the images inside the placed file too. The widest the
+                // asset's graphic is drawn gives its page's longest side on the page.
+                let longest = self.placed_widths.get(&g.asset).map(|w| w / (r - l) * (page_h / page_w).max(1.0));
+                let data = self.placed_pdf_shrunk(g.asset, &variant.data, longest).unwrap_or(variant.data);
+                let p = self.placed_pdf(asset, data);
                 self.pdfs.insert(key, p.clone());
                 p
             }
